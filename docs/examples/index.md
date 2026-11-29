@@ -13,12 +13,12 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 | --- | --- | --- | --- |
 | Model urban form & directed roads | Overture Maps or OpenStreetMap buildings and streets | Directed road graph, strongly connected network and heterogeneous morphological graph | [Morphological graphs](morphological_graph_from_overturemaps.md) |
 | Analyse transit without a GTFS feed | OpenStreetMap route relations or custom tables | Synthetic GTFS, transit graph and accessibility isochrones for any mapped city | [Creating GTFS](creating_gtfs.md) |
-| Analyse public transport | London GTFS feed | Stop-to-stop travel-time graph and multimodal isochrones | [GTFS transit graphs](gtfs.ipynb) |
+| Analyse public transport | London GTFS feed | Stop-to-stop travel-time graph and multimodal isochrones | [GTFS transit graphs](gtfs.md) |
 | Fill isochrone holes | Synthetic road network | Buffer footprints with optional hole filling and clipping | [Buffer isochrone holes](isochrone_holes.md) |
 | Find the closest facility | Origins, facilities and a weighted spatial graph | Network cost and access distance | [Utils](../api/utils.md#network-costs) |
-| Model migration or commuting | OD edge list or adjacency matrix | Weighted mobility graph | [OD matrices](generating_graphs_from_od_matrix.ipynb) |
-| Connect POIs and zones | Points, polygons, and street networks | KNN, Delaunay, Gilbert, Waxman, and contiguity graphs | [Spatial proximity graphs](generating_graphs_by_proximity.ipynb) |
-| Add composite relations | Typed nodes and edges | Metapath-derived edges for heterogeneous GNNs | [Metapath construction](add_metapaths.ipynb) |
+| Model migration or commuting | OD edge list or adjacency matrix | Weighted mobility graph | [OD matrices](generating_graphs_from_od_matrix.md) |
+| Connect POIs and zones | Points, polygons, and street networks | KNN, Delaunay, Gilbert, Waxman, and contiguity graphs | [Spatial proximity graphs](generating_graphs_by_proximity.md) |
+| Add composite relations | Typed nodes and edges | Metapath-derived edges for heterogeneous GNNs | [Metapath construction](add_metapaths.md) |
 | Build a complete GeoAI pipeline | Multiple open urban datasets | Graph construction, graph autoencoder, and spatial clusters | [Liverpool case study](https://github.com/c2g-dev/city2graph-case-study) |
 
 ## Tutorials
@@ -35,7 +35,7 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 - ![Metapath edges (cyan) linking amenities across the dual street graph of Soho, London](../assets/examples/metapaths.jpg){ .card-img }
 
-    **[Metapath Construction for Heterogeneous GNNs](add_metapaths.ipynb)**
+    **[Metapath Construction for Heterogeneous GNNs](add_metapaths.md)**
 
     ---
 
@@ -51,7 +51,7 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 - ![Betweenness centrality of every transit stop in London on a dark basemap](../assets/examples/gtfs.jpg){ .card-img }
 
-    **[GTFS to Public Transit Graphs](gtfs.ipynb)**
+    **[GTFS to Public Transit Graphs](gtfs.md)**
 
     ---
 
@@ -59,7 +59,7 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 - ![Migration flows between England and Wales MSOAs drawn as a white network on black](../assets/examples/od_matrix.jpg){ .card-img }
 
-    **[OD Matrices to Mobility Graphs](generating_graphs_from_od_matrix.ipynb)**
+    **[OD Matrices to Mobility Graphs](generating_graphs_from_od_matrix.md)**
 
     ---
 
@@ -67,7 +67,7 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 - ![Waxman random geometric graph over points of interest in Tokyo](../assets/examples/proximity.jpg){ .card-img }
 
-    **[Spatial Proximity Graphs](generating_graphs_by_proximity.ipynb)**
+    **[Spatial Proximity Graphs](generating_graphs_by_proximity.md)**
 
     ---
 

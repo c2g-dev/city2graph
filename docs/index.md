@@ -252,7 +252,7 @@ supported Python and CUDA versions, and conda-forge instructions.
 
 - ![Metapath edges (cyan) linking amenities across the dual street graph of Soho, London](assets/examples/metapaths.jpg){ .card-img }
 
-    **[Metapath Construction for Heterogeneous GNNs](examples/add_metapaths.ipynb)**
+    **[Metapath Construction for Heterogeneous GNNs](examples/add_metapaths.md)**
 
     ---
 
@@ -260,7 +260,7 @@ supported Python and CUDA versions, and conda-forge instructions.
 
 - ![Betweenness centrality of every transit stop in London on a dark basemap](assets/examples/gtfs.jpg){ .card-img }
 
-    **[GTFS to Public Transit Graphs](examples/gtfs.ipynb)**
+    **[GTFS to Public Transit Graphs](examples/gtfs.md)**
 
     ---
 
@@ -268,7 +268,7 @@ supported Python and CUDA versions, and conda-forge instructions.
 
 - ![Migration flows between England and Wales MSOAs drawn as a white network on black](assets/examples/od_matrix.jpg){ .card-img }
 
-    **[OD Matrices to Mobility Graphs](examples/generating_graphs_from_od_matrix.ipynb)**
+    **[OD Matrices to Mobility Graphs](examples/generating_graphs_from_od_matrix.md)**
 
     ---
 
@@ -276,7 +276,7 @@ supported Python and CUDA versions, and conda-forge instructions.
 
 - ![Waxman random geometric graph over points of interest in Tokyo](assets/examples/proximity.jpg){ .card-img }
 
-    **[Spatial Proximity Graphs](examples/generating_graphs_by_proximity.ipynb)**
+    **[Spatial Proximity Graphs](examples/generating_graphs_by_proximity.md)**
 
     ---
 
@@ -337,12 +337,12 @@ The [paper](paper.md) describes the design.
 | Input or task | Graph produced | Main API | Typical use | Guide |
 | --- | --- | --- | --- | --- |
 | Buildings, streets, and tessellations | Directed road graph and heterogeneous urban morphology graph | [`process_overture_segments`](api/data.md), [`morphological_graph`](api/morphology.md) | Urban form, routing, walkability, GNN embeddings | [Morphology tutorial](examples/morphological_graph_from_overturemaps.md) |
-| GTFS public transport feed | Stop-to-stop travel-time graph | [`travel_summary_graph`](api/transportation.md) | Accessibility, centrality, multimodal routing | [GTFS tutorial](examples/gtfs.ipynb) |
+| GTFS public transport feed | Stop-to-stop travel-time graph | [`travel_summary_graph`](api/transportation.md) | Accessibility, centrality, multimodal routing | [GTFS tutorial](examples/gtfs.md) |
 | OpenStreetMap public transport routes (no GTFS feed needed) | Synthetic GTFS feed, then a stop-to-stop travel-time graph | [`load_osm_transport`](api/transportation.md) | Transit accessibility in cities without an open feed | [Create GTFS from OpenStreetMap](examples/creating_gtfs.md) |
 | GBFS shared-mobility JSON feeds | DuckDB tables with station or vehicle point geometry | [`load_gbfs`](api/transportation.md) | Bike-share and shared-mobility preprocessing | [Transportation API](api/transportation.md) |
-| OD matrix or flow edge list | Weighted mobility graph | [`od_matrix_to_graph`](api/mobility.md) | Migration, commuting, bike-sharing flows | [OD matrix tutorial](examples/generating_graphs_from_od_matrix.ipynb) |
-| Points, polygons, or graph layers | Proximity, contiguity, bridge, or containment graph | [`knn_graph`](api/proximity.md), [`contiguity_graph`](api/proximity.md) | POI access, spatial interaction, zonal adjacency | [Proximity tutorial](examples/generating_graphs_by_proximity.ipynb) |
-| Typed relations in a heterogeneous graph | Metapath-derived edges | [`add_metapaths`](api/metapath.md) | Heterogeneous GNNs and composite relations | [Metapath tutorial](examples/add_metapaths.ipynb) |
+| OD matrix or flow edge list | Weighted mobility graph | [`od_matrix_to_graph`](api/mobility.md) | Migration, commuting, bike-sharing flows | [OD matrix tutorial](examples/generating_graphs_from_od_matrix.md) |
+| Points, polygons, or graph layers | Proximity, contiguity, bridge, or containment graph | [`knn_graph`](api/proximity.md), [`contiguity_graph`](api/proximity.md) | POI access, spatial interaction, zonal adjacency | [Proximity tutorial](examples/generating_graphs_by_proximity.md) |
+| Typed relations in a heterogeneous graph | Metapath-derived edges | [`add_metapaths`](api/metapath.md) | Heterogeneous GNNs and composite relations | [Metapath tutorial](examples/add_metapaths.md) |
 | GeoDataFrames, NetworkX, PyG, or rustworkx | Converted graph representation | [Graph conversion API](api/graph.md) | Spatial analysis, fast graph algorithms, GNN training | [API reference](api/index.md) |
 
 

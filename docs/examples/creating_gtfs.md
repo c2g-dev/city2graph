@@ -60,7 +60,7 @@ so one method can cover cities that have no feed and cities that do.
 | Suited to | Analysis that needs the published timetable | Network structure, service levels and accessibility, compared across cities with one method |
 | Output | The feed as published | DuckDB feed, GTFS ZIP and transit graph |
 
-An official feed loaded with [`load_gtfs`](gtfs.ipynb) provides the operator
+An official feed loaded with [`load_gtfs`](gtfs.md) provides the operator
 timetable. Generation from OSM supports analysis where no feed is available or
 where a comparison needs the same assumptions across cities.
 
@@ -596,6 +596,6 @@ c2g.save_gtfs(configured_con, "synthetic.zip")
 
 - [GTFS generation guide](../api/gtfs_generation.md): precedence of user settings, source tags and defaults, and every table field.
 - [Transportation API](../api/transportation.md): `load_osm_transport`, `create_gtfs`, `save_gtfs`, `get_gtfs_summary` and `travel_summary_graph`.
-- [GTFS to public transit graphs](gtfs.ipynb): the same graph and isochrone workflow from an official London feed.
+- [GTFS to public transit graphs](gtfs.md): the same graph and isochrone workflow from an official London feed.
 - [Filling holes in buffer isochrones](isochrone_holes.md): the buffer method used above.
 - [OpenStreetMap public transport documentation](https://wiki.openstreetmap.org/wiki/Public_transport) and the [GTFS Schedule reference](https://gtfs.org/documentation/schedule/reference/).
