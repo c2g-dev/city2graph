@@ -9,10 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-- Added optional distance- or stop-count-based interpolation of missing GTFS stop times to `get_od_pairs()` and `travel_summary_graph()` via `interpolate_stop_times=True`. Results identify estimated times and report time-related exclusions.
 
 ### Changed
-- Sped up unbounded network-distance searches from several origins in `knn_graph()`, `waxman_graph()`, `euclidean_minimum_spanning_tree()`, `bridge_nodes()` and their directed variants. The network is converted once to a SciPy sparse matrix, and origins are searched in bounded batches. Distances, reachability and path geometries are unchanged, including exact shortest-path ties, which are resolved by NetworkX. Bounded searches, such as fixed-radius graphs, still use NetworkX.
 
 ### Deprecated
 
@@ -21,6 +19,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 ### Documentation
+
+
+## 1.2.0 (2026-11-29)
+
+### Added
+- Added `network_costs()` and `network_cost_matrix()` (exported from `city2graph.utils.distance`, `city2graph.utils`, and top-level `city2graph`) to compute shortest-path origin-destination costs as a labelled `DataFrame` or a positional SciPy CSR matrix with explicit zero-cost entries, supporting node or edge attachment (`connect_to="node"` or `"edge"`), directed or undirected traversal, cutoffs (`threshold`), top-`k` filtering, heterogeneous snapping (`connect_node_types`), and optional connection distances (`include_connection_distance`).
+- Added directed Overture road processing and speed-limit extraction to `process_overture_segments()` via `travel_mode` and `get_speed`, producing a `oneway` column and `max_speed_kph` while keeping one row per physical segment and leaving default behaviour unchanged.
+- Added `oneway_col` to `segments_to_graph()` to expand physical road segments into directed edges with geometry reversal and a boolean `reversed` column, and added `directed` and `connectivity` (`"weak"` or `"strong"`) parameters to `remove_isolated_components()`.
+- Added optional distance- or stop-count-based interpolation of missing GTFS stop times to `get_od_pairs()` and `travel_summary_graph()` via `interpolate_stop_times=True`. Results identify estimated times and report time-related exclusions.
+
+### Changed
+- Sped up unbounded network-distance searches from several origins in `knn_graph()`, `waxman_graph()`, `euclidean_minimum_spanning_tree()`, `bridge_nodes()` and their directed variants. The network is converted once to a SciPy sparse matrix, and origins are searched in bounded batches. Distances, reachability and path geometries are unchanged, including exact shortest-path ties, which are resolved by NetworkX. Bounded searches, such as fixed-radius graphs, still use NetworkX.
+- Reorganised internal utilities into a layered architecture: consolidated shared low-level primitives into `city2graph.base` (removing internal `city2graph._processing`), split `city2graph.utils.spatial` into focused submodules (`distance`, `isochrone`, `tessellation`, `plotting`) while re-exporting all public utilities from `city2graph.utils` and `city2graph`, and reorganised tests under `tests/city2graph/`, `tests/docs/`, and `tests/benchmarks/` with Python `sysmon` coverage.
+- Validated network proximity weights in a single pass and optimised undirected OD aggregation with vectorised edge geometry creation.
+- Updated package, lockfile, and citation metadata for `v1.2.0`, added the `1.2.x` series to the security support table, and refreshed the locked `tornado` transitive dependency to `6.6.1`.
+
+### Deprecated
+- Deprecated direct imports from `city2graph.utils.spatial`; the module remains as a compatibility shim emitting a `DeprecationWarning`. Import from `city2graph`, `city2graph.utils`, or the focused submodules (`distance`, `isochrone`, `plotting`, `tessellation`) instead.
+
+### Fixed
+- Fixed GTFS processing edge cases: preserved chronological trip order and actual departure endpoints in undirected and detailed OD legs, oriented undirected summary lines canonically, kept missing stop times from being treated as midnight trips, built OD lines from unmaterialised stop coordinates across repeated calls, required valid stop coordinate columns and excluded invalid stop geometries, and rejected incomplete GTFS frequency period boundaries.
+- Fixed Overture Maps and GBFS ingestion edge cases: clipped downloads against every polygon in multipart AOIs, respected an explicitly empty `types` selection, ignored out-of-range connector split positions, applied level-rule positions using source split bounds, and kept valid GBFS JSON tables available alongside malformed files.
+- Fixed network proximity, morphology, and dual-graph edge cases: rejected invalid fixed-radius cutoffs and non-finite or negative network costs while preserving infinite barriers, preserved curved street geometry in network proximity paths, projected secondary barriers to the place CRS in `place_to_movement_graph()`, retained unique place IDs for edgeless morphology graphs, wrote dual vertices to the active geometry column, and respected `as_nx` for empty dual graphs.
+- Fixed mobility, topology, and graph conversion edge cases: merged reciprocal OD flows across mixed-type zone IDs, applied undirected OD thresholds after summing reciprocal flows, handled empty zone centroids, treated empty clip areas as empty graphs, retained components by edge row position when edge labels duplicate, restored opaque graph attributes and reserved metadata keys from rustworkx, and aligned PyG edge metadata when filtering dangling edge rows.
+
+### Documentation
+- Converted the five remaining published example notebooks (`morphological_graph_from_overturemaps`, `gtfs`, `add_metapaths`, `generating_graphs_from_od_matrix`, `generating_graphs_by_proximity`) to Markdown tutorials with regenerated figures, updated the Overture tutorial for directed road networks and strong connectivity, and expanded the GTFS tutorial with multi-origin isochrones and polygon method comparisons.
+- Documented `network_costs()` and `network_cost_matrix()` in the utilities API reference and added the human-in-the-loop verification and AI disclosure policy to the contributing guide, README, and pull request template.
 - Added a network-distance backend benchmark covering graph conversion, search and result generation for small and large origin sets, and a public network kNN benchmark on a jittered road grid.
 
 
