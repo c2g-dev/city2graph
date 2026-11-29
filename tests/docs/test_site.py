@@ -165,22 +165,23 @@ def test_version_selector_keyboard_and_repeated_events(page: Page, docs_server: 
     assert button.count() == 1
 
 
-def test_notebook_copy_after_instant_navigation(page: Page, docs_server: str) -> None:
-    """Initialise notebook controls when a tutorial is opened without a reload."""
+def test_tutorial_copy_after_instant_navigation(page: Page, docs_server: str) -> None:
+    """Keep code copy controls working when a tutorial is opened without a reload."""
     page.goto(docs_server, wait_until="domcontentloaded")
     page.wait_for_function(
         "performance.getEntriesByType('resource').some(entry => entry.name.endsWith('/sitemap.xml'))"
     )
     page.evaluate("window.docsNavigationSentinel = true")
     page.locator('.examples-gallery a[href$="add_metapaths.html"]').click()
-    page.locator(".jupyter-wrapper").wait_for()
+    page.get_by_role("heading", name="Metapath Construction for Heterogeneous GNNs").wait_for()
     assert page.evaluate("window.docsNavigationSentinel") is True
-    page.locator("clipboard-copy").first.click()
+    page.get_by_role("button", name="Copy to clipboard").first.click()
     page.wait_for_function("navigator.clipboard.readText().then(text => text.includes('import'))")
     page.go_back(wait_until="domcontentloaded")
     page.get_by_role("heading", name="City2Graph: Geospatial Graphs", exact=False).first.wait_for()
     page.locator('.examples-gallery a[href$="add_metapaths.html"]').click()
-    page.locator("clipboard-copy").first.click()
+    page.get_by_role("heading", name="Metapath Construction for Heterogeneous GNNs").wait_for()
+    page.get_by_role("button", name="Copy to clipboard").first.click()
     page.wait_for_function("navigator.clipboard.readText().then(text => text.includes('import'))")
 
 
@@ -211,10 +212,10 @@ def test_site_payload_budget_and_exclusions() -> None:
 
 @pytest.mark.parametrize("dark", [False, True])
 @pytest.mark.parametrize("width", [390, 1440])
-def test_responsive_notebook_layout(
+def test_responsive_tutorial_layout(
     browser: Browser, docs_server: str, width: int, dark: bool
 ) -> None:
-    """Render notebook plots and keep navigation usable in both palettes."""
+    """Render tutorial plots and keep navigation usable in both palettes."""
     context = browser.new_context(
         viewport={"width": width, "height": 900},
         color_scheme="dark" if dark else "light",
@@ -225,12 +226,12 @@ def test_responsive_notebook_layout(
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(docs_server + "examples/add_metapaths.html", wait_until="domcontentloaded")
-    page.locator(".jupyter-wrapper").wait_for()
+    page.get_by_role("heading", name="Metapath Construction for Heterogeneous GNNs").wait_for()
     page.wait_for_function("document.querySelector('.md-content img').naturalWidth > 0")
     scheme = page.locator("body").get_attribute("data-md-color-scheme")
     assert scheme == ("city2graph-dark" if dark else "city2graph-light")
-    assert page.locator('.jupyter-wrapper img[src^="data:image/png"]').count() == 0
-    assert page.locator('.jupyter-wrapper script[type="text/x-mathjax-config"]').count() == 0
+    assert page.locator('.md-content img[src^="data:image/png"]').count() == 0
+    assert page.locator('script[type="text/x-mathjax-config"]').count() == 0
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     if width < 1000:
         page.locator('.md-header label[for="__drawer"]').click()
@@ -379,6 +380,11 @@ def test_gtfs_flowchart_themes_mobile_and_navigation(
             "examples/creating_gtfs.html",
             "examples/synthetic_gtfs_world_isochrones_thumbnail.png",
             "1600",
+        ),
+        (
+            "examples/morphological_graph_from_overturemaps.html",
+            "examples/morphology_overture_graph.png",
+            "1123",
         ),
         ("installation.html", "logos/social_preview_city2graph.png", "1280"),
     ],

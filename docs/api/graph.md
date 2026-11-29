@@ -8,7 +8,7 @@ keywords: PyTorch Geometric, GeoDataFrame, NetworkX, graph conversion, HeteroDat
 
 The graph module provides functions for converting between different graph representations, including GeoDataFrames, NetworkX graphs, and PyTorch Geometric data objects.
 
-Use it to move a spatial graph from mapping and network analysis into GeoAI workflows: `gdf_to_pyg` produces `Data` or `HeteroData` for graph neural network training, and `pyg_to_gdf` converts PyTorch Geometric objects back to GeoDataFrames for mapping. Heterogeneous graphs keep their node and edge types in both directions. The [metapath tutorial](../examples/add_metapaths.ipynb) and the [morphology tutorial](../examples/morphological_graph_from_overturemaps.ipynb) show the conversions in context.
+Use it to move a spatial graph from mapping and network analysis into GeoAI workflows: `gdf_to_pyg` produces `Data` or `HeteroData` for graph neural network training, and `pyg_to_gdf` converts PyTorch Geometric objects back to GeoDataFrames for mapping. Heterogeneous graphs keep their node and edge types in both directions. The [metapath tutorial](../examples/add_metapaths.md) and the [morphology tutorial](../examples/morphological_graph_from_overturemaps.md) show the conversions in context.
 
 ::: city2graph.graph
     options:
