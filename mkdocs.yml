@@ -223,7 +223,7 @@ nav:
   - Examples:
       - Overview of City2Graph Examples: examples/index.md
       - Metapath Construction for Heterogeneous GNNs: examples/add_metapaths.ipynb
-      - Morphological Graphs from Overture Maps & OpenStreetMap: examples/morphological_graph_from_overturemaps.ipynb  # yamllint disable-line rule:line-length
+      - Morphological Graphs from Overture Maps & OpenStreetMap: examples/morphological_graph_from_overturemaps.md  # yamllint disable-line rule:line-length
       - GTFS to Public Transit Graphs: examples/gtfs.ipynb
       - Create GTFS from OpenStreetMap: examples/creating_gtfs.md
       - Filling Holes in Buffer Isochrones: examples/isochrone_holes.md

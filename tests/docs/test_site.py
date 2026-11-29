@@ -380,6 +380,11 @@ def test_gtfs_flowchart_themes_mobile_and_navigation(
             "examples/synthetic_gtfs_world_isochrones_thumbnail.png",
             "1600",
         ),
+        (
+            "examples/morphological_graph_from_overturemaps.html",
+            "examples/morphology_overture_graph.png",
+            "1123",
+        ),
         ("installation.html", "logos/social_preview_city2graph.png", "1280"),
     ],
 )

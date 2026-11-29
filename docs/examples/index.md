@@ -11,7 +11,7 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 | Goal | Data | What you will build | Tutorial |
 | --- | --- | --- | --- |
-| Model urban form | Overture Maps or OpenStreetMap buildings and streets | Heterogeneous building, tessellation, and street graph | [Morphological graphs](morphological_graph_from_overturemaps.ipynb) |
+| Model urban form & directed roads | Overture Maps or OpenStreetMap buildings and streets | Directed road graph, strongly connected network and heterogeneous morphological graph | [Morphological graphs](morphological_graph_from_overturemaps.md) |
 | Analyse transit without a GTFS feed | OpenStreetMap route relations or custom tables | Synthetic GTFS, transit graph and accessibility isochrones for any mapped city | [Creating GTFS](creating_gtfs.md) |
 | Analyse public transport | London GTFS feed | Stop-to-stop travel-time graph and multimodal isochrones | [GTFS transit graphs](gtfs.ipynb) |
 | Fill isochrone holes | Synthetic road network | Buffer footprints with optional hole filling and clipping | [Buffer isochrone holes](isochrone_holes.md) |
@@ -43,11 +43,11 @@ The tutorials include Jupyter notebooks built from open data and focused guides 
 
 - ![Morphological graph of Liverpool: buildings, tessellation cells, and street segments](../assets/examples/morphology.jpg){ .card-img }
 
-    **[Morphological Graphs from Overture Maps & OpenStreetMap](morphological_graph_from_overturemaps.ipynb)**
+    **[Morphological Graphs from Overture Maps & OpenStreetMap](morphological_graph_from_overturemaps.md)**
 
     ---
 
-    Tessellate Liverpool's urban fabric into private and public space, link it to the street network, and export the resulting heterogeneous graph to NetworkX and PyTorch Geometric. Works from both Overture Maps and OSM data.
+    Process Overture Maps roads into directed graphs and strongly connected components, tessellate Liverpool's urban fabric into place and movement spaces, and export to NetworkX and PyTorch Geometric. Works with both Overture Maps and OSM data.
 
 - ![Betweenness centrality of every transit stop in London on a dark basemap](../assets/examples/gtfs.jpg){ .card-img }
 

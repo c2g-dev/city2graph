@@ -336,3 +336,123 @@ def test_gtfs_tutorial_front_matter_is_search_ready() -> None:
     assert len(title.group(1)) <= 60
     assert 70 <= len(description.group(1)) <= 160
     assert guide.count("<!-- faq -->") == 1
+
+
+def test_overture_morphology_tutorial_front_matter_and_blocks() -> None:
+    """Run the published Overture directed-road and morphology blocks on synthetic inputs."""
+    import numpy as np  # noqa: PLC0415
+    from shapely.geometry import LineString  # noqa: PLC0415
+    from shapely.geometry import Point  # noqa: PLC0415
+    from shapely.geometry import Polygon  # noqa: PLC0415
+
+    guide = (
+        Path(__file__).resolve().parents[2]
+        / "docs/examples/morphological_graph_from_overturemaps.md"
+    ).read_text()
+    front_matter = guide.split("---\n")[1]
+    title = re.search(r'^seo_title: "(.*)"$', front_matter, flags=re.MULTILINE)
+    description = re.search(r'^description: "(.*)"$', front_matter, flags=re.MULTILINE)
+    assert title
+    assert description
+    assert len(title.group(1)) <= 60
+    assert 70 <= len(description.group(1)) <= 160
+    assert guide.count("<!-- faq -->") == 1
+
+    # Small projected grid around Liverpool city centre coordinates (EPSG:27700)
+    center = gpd.GeoSeries([Point(-2.9879004, 53.4062724)], crs="EPSG:4326").to_crs(epsg=27700)
+    cx, cy = center.iloc[0].x, center.iloc[0].y
+    segments_gdf = gpd.GeoDataFrame(
+        {
+            "id": ["s1", "s2", "s3", "s4", "s5", "s6"],
+            "subtype": ["road", "road", "road", "road", "road", "rail"],
+            "class": [
+                "primary",
+                "residential",
+                "residential",
+                "residential",
+                "residential",
+                "rail",
+            ],
+            "connectors": ["[]"] * 6,
+            "level_rules": [""] * 6,
+            "road_flags": ["[]"] * 6,
+            "access_restrictions": [
+                '[{"access_type": "denied", "when": {"heading": "backward"}}]',
+                "[]",
+                "[]",
+                "[]",
+                '[{"access_type": "denied", "when": {"heading": "backward"}}]',
+                "[]",
+            ],
+            "speed_limits": [
+                '[{"max_speed": {"value": 20, "unit": "mph"}}]',
+                '[{"max_speed": {"value": 30, "unit": "mph"}}]',
+                "[]",
+                "[]",
+                "[]",
+                "[]",
+            ],
+        },
+        geometry=[
+            LineString([(cx - 50, cy - 50), (cx + 50, cy - 50)]),
+            LineString([(cx + 50, cy - 50), (cx + 50, cy + 50)]),
+            LineString([(cx + 50, cy + 50), (cx - 50, cy + 50)]),
+            LineString([(cx - 50, cy + 50), (cx - 50, cy - 50)]),
+            # One-way spur out of the cycle: present in weak CC, dropped in strong CC
+            LineString([(cx + 50, cy + 50), (cx + 120, cy + 50)]),
+            LineString([(cx - 100, cy - 100), (cx + 100, cy - 100)]),
+        ],
+        crs="EPSG:27700",
+    )
+    connectors_gdf = gpd.GeoDataFrame(
+        {"id": []},
+        geometry=gpd.GeoSeries([], crs="EPSG:27700"),
+        crs="EPSG:27700",
+    )
+    buildings_gdf = gpd.GeoDataFrame(
+        {"id": ["b1", "b2"]},
+        geometry=[
+            Polygon([(cx - 30, cy - 30), (cx - 5, cy - 30), (cx - 5, cy + 30), (cx - 30, cy + 30)]),
+            Polygon([(cx + 5, cy - 30), (cx + 30, cy - 30), (cx + 30, cy + 30), (cx + 5, cy + 30)]),
+        ],
+        crs="EPSG:27700",
+    )
+
+    ordered_tags = [
+        "directed-process",
+        "directed-graph",
+        "strong-connectivity",
+        "barriers",
+        "morph-graph",
+        "features",
+        "pyg",
+        "nx",
+    ]
+    namespace: dict[str, Any] = {
+        "c2g": c2g,
+        "gpd": gpd,
+        "np": np,
+        "Point": Point,
+        "segments_gdf": segments_gdf,
+        "connectors_gdf": connectors_gdf,
+        "buildings_gdf": buildings_gdf,
+    }
+    for tag in ordered_tags:
+        match = re.search(
+            rf"<!-- morph-overture:{tag} -->\n```python\n(.*?)\n```",
+            guide,
+            flags=re.DOTALL,
+        )
+        assert match, f"Missing tutorial code block: morph-overture:{tag}"
+        exec(compile(dedent(match.group(1)), f"morph_overture_{tag}", "exec"), namespace)  # noqa: S102
+
+    assert set(namespace["car_segments"]["oneway"]) == {"both", "forward"}
+    assert namespace["car_segments"]["max_speed_kph"].notna().sum() == 2
+    assert len(namespace["strong_nodes"]) < len(namespace["weak_nodes"])
+    assert namespace["G_car"].is_directed()
+    n_place = len(namespace["morpho_nodes"]["place"])
+    assert n_place >= 2
+    assert namespace["place_pyg"].x.shape == (n_place, 3)
+    assert namespace["hetero_pyg"]["place"].x.shape == (n_place, 3)
+    assert namespace["hetero_pyg"]["movement"].x.shape[1] == 1
+    assert not namespace["G_morpho"].is_directed()

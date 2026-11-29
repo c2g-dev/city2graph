@@ -244,11 +244,11 @@ supported Python and CUDA versions, and conda-forge instructions.
 
 - ![Morphological graph of Liverpool: buildings, tessellation cells, and street segments](assets/examples/morphology.jpg){ .card-img }
 
-    **[Morphological Graphs from Overture Maps & OpenStreetMap](examples/morphological_graph_from_overturemaps.ipynb)**
+    **[Morphological Graphs from Overture Maps & OpenStreetMap](examples/morphological_graph_from_overturemaps.md)**
 
     ---
 
-    Tessellate Liverpool's urban fabric, link it to the street network, and export a heterogeneous graph to NetworkX and PyTorch Geometric.
+    Process Overture Maps roads into directed strongly connected networks, tessellate Liverpool's urban fabric, and export heterogeneous graphs to NetworkX and PyTorch Geometric.
 
 - ![Metapath edges (cyan) linking amenities across the dual street graph of Soho, London](assets/examples/metapaths.jpg){ .card-img }
 
@@ -336,7 +336,7 @@ The [paper](paper.md) describes the design.
 
 | Input or task | Graph produced | Main API | Typical use | Guide |
 | --- | --- | --- | --- | --- |
-| Buildings, streets, and tessellations | Heterogeneous urban morphology graph | [`morphological_graph`](api/morphology.md) | Urban form, walkability, GNN embeddings | [Morphology tutorial](examples/morphological_graph_from_overturemaps.ipynb) |
+| Buildings, streets, and tessellations | Directed road graph and heterogeneous urban morphology graph | [`process_overture_segments`](api/data.md), [`morphological_graph`](api/morphology.md) | Urban form, routing, walkability, GNN embeddings | [Morphology tutorial](examples/morphological_graph_from_overturemaps.md) |
 | GTFS public transport feed | Stop-to-stop travel-time graph | [`travel_summary_graph`](api/transportation.md) | Accessibility, centrality, multimodal routing | [GTFS tutorial](examples/gtfs.ipynb) |
 | OpenStreetMap public transport routes (no GTFS feed needed) | Synthetic GTFS feed, then a stop-to-stop travel-time graph | [`load_osm_transport`](api/transportation.md) | Transit accessibility in cities without an open feed | [Create GTFS from OpenStreetMap](examples/creating_gtfs.md) |
 | GBFS shared-mobility JSON feeds | DuckDB tables with station or vehicle point geometry | [`load_gbfs`](api/transportation.md) | Bike-share and shared-mobility preprocessing | [Transportation API](api/transportation.md) |
