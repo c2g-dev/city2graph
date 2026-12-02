@@ -16,6 +16,7 @@ latest documentation.
 - [Open-access paper](https://city2graph.net/latest/paper.html): Author-written abstract, complete citation metadata, DOI, licence, and links to the Version of Record.
 - [Version of Record PDF](https://city2graph.net/latest/assets/papers/sato2026city2graph.pdf): Open-access publisher PDF under the CC BY 4.0 licence.
 - [Installation](https://city2graph.net/latest/installation.html): pip, conda-forge, PyTorch CPU, and supported CUDA installation options.
+- [Agent Skill (SKILL.md)](https://city2graph.net/latest/agent-skills.html): One-command installation (`npx skills add c2g-dev/city2graph`), downloadable ZIP bundle, and raw `SKILL.md` for AI coding agents.
 - [Tutorials](https://city2graph.net/latest/examples/index.html): Task-oriented notebooks and applied projects.
 - [Python API reference](https://city2graph.net/latest/api/index.html): Public modules and functions organised by task.
 
@@ -83,6 +84,16 @@ under the BSD 3-Clause License on GitHub.
 - [Mobility](https://city2graph.net/latest/api/mobility.html): Convert origin–destination data to weighted graphs.
 - [Proximity](https://city2graph.net/latest/api/proximity.html): Build proximity, contiguity, bridge, grouping, and directed graphs.
 - [Metapath](https://city2graph.net/latest/api/metapath.html): Materialise metapath-derived relations.
+
+## Agent Skill
+
+City2Graph ships an official Agent Skill following the open `SKILL.md` specification for Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, Antigravity, and compatible AI agents.
+
+- [Agent Skill guide & installers](https://city2graph.net/latest/agent-skills.html): One-line CLI install (`npx skills add c2g-dev/city2graph`), `curl` + `unzip` installers, and Claude.ai ZIP instructions.
+- [Raw SKILL.md](https://city2graph.net/latest/skills/city2graph/SKILL.md): Core trigger metadata, custom-data and open-data workflows, and guardrails.
+- [API reference bundle](https://city2graph.net/latest/skills/city2graph/references/api-reference.md): Verified v1.2.0 public function signatures across all eight modules.
+- [Workflows and patterns bundle](https://city2graph.net/latest/skills/city2graph/references/workflows-and-patterns.md): End-to-end recipes for custom GIS files, synthetic GTFS, proposed transit scenarios, Overture Maps, rustworkx, metapaths, and optional PyG.
+- [Downloadable ZIP archive](https://city2graph.net/latest/skills/city2graph.zip): Complete `city2graph/` skill folder packaged for direct upload or offline unpacking.
 
 ## Project
 
