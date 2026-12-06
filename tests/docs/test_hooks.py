@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -251,3 +252,42 @@ def test_missing_css_assets_fail_the_build(docs_config: SimpleNamespace) -> None
     Path(docs_config.site_dir, "theme.css").write_text("body {background: url('missing.png')}")
     with pytest.raises(RuntimeError, match=r"theme\.css: missing file"):
         hooks.on_post_build(docs_config)
+
+
+def test_on_files_registers_agent_skill_files_and_zip(docs_config: SimpleNamespace) -> None:
+    """Register raw skill markdown files and a downloadable zip as static site outputs."""
+    skill_dir = Path(hooks.__file__).resolve().parents[1] / "skills" / "city2graph"
+    skill_src = skill_dir / "SKILL.md"
+    if not skill_src.is_file():
+        pytest.skip("Bundled skills/ directory is absent outside a repository checkout")
+
+    expected_rel = sorted(
+        path.relative_to(skill_dir).as_posix() for path in skill_dir.rglob("*.md") if path.is_file()
+    )
+
+    file_types = pytest.importorskip("mkdocs.structure.files")
+    files = file_types.Files([])
+    docs_config.use_directory_urls = False
+    docs_config.plugins = SimpleNamespace(get=lambda _name: None, _current_plugin="city2graph")
+
+    hooks.on_files(files, cast("MkDocsConfig", docs_config))
+    registered = {f.src_uri: f for f in files}
+    assert {
+        *(f"skills/city2graph/{rel}" for rel in expected_rel),
+        "skills/city2graph.zip",
+    }.issubset(registered)
+    assert not registered["skills/city2graph/SKILL.md"].is_documentation_page()
+    assert registered["skills/city2graph/SKILL.md"].dest_uri == "skills/city2graph/SKILL.md"
+
+    for f in files:
+        f.copy_file()
+
+    root = Path(docs_config.site_dir)
+    assert (root / "skills" / "city2graph" / "SKILL.md").read_text(
+        encoding="utf-8"
+    ) == skill_src.read_text(encoding="utf-8")
+    archive = root / "skills" / "city2graph.zip"
+    assert archive.is_file()
+    with zipfile.ZipFile(archive) as zf:
+        names = set(zf.namelist())
+    assert names == {f"city2graph/{rel}" for rel in expected_rel}

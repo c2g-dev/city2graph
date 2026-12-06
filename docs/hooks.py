@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -16,18 +17,63 @@ from urllib.parse import unquote, urlsplit
 from bs4 import BeautifulSoup
 from mkdocs.config.defaults import MkDocsConfig
 from mkdocs.plugins import event_priority
-from mkdocs.structure.pages import Page
+from mkdocs.structure.files import File
 from mkdocs.structure.files import Files
+from mkdocs.structure.pages import Page
 from PIL import Image, UnidentifiedImageError
+
+
+class _RawStaticFile(File):  # type: ignore[misc]
+    """Static site file copied verbatim, including raw Markdown skill files."""
+
+    def is_documentation_page(self) -> bool:
+        return False
+
+
+def _add_agent_skill_files(files: Files, config: MkDocsConfig) -> None:
+    """Register canonical skills/city2graph files and a zip bundle as static site outputs."""
+    if not getattr(config, "site_dir", None):
+        return
+    source = Path(__file__).resolve().parents[1] / "skills" / "city2graph"
+    if not (source / "SKILL.md").is_file():
+        return
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        for file_path in sorted(source.rglob("*")):
+            if not file_path.is_file():
+                continue
+            if file_path.name == ".DS_Store" or "__pycache__" in file_path.parts:
+                continue
+            if file_path.suffix in {".pyc", ".pyo"}:
+                continue
+            rel = file_path.relative_to(source)
+            src_uri = (Path("skills") / "city2graph" / rel).as_posix()
+            if src_uri not in files.src_uris:
+                files.append(
+                    _RawStaticFile.generated(config, src_uri=src_uri, abs_src_path=str(file_path))
+                )
+            info = zipfile.ZipInfo(
+                (Path("city2graph") / rel).as_posix(),
+                date_time=(2026, 1, 1, 0, 0, 0),
+            )
+            info.compress_type = zipfile.ZIP_DEFLATED
+            bundle.writestr(info, file_path.read_bytes())
+
+    zip_uri = "skills/city2graph.zip"
+    if zip_uri not in files.src_uris:
+        files.append(
+            _RawStaticFile.generated(config, src_uri=zip_uri, content=archive_buffer.getvalue())
+        )
 
 
 @event_priority(100)  # type: ignore[untyped-decorator]
 def on_files(files: Files, config: MkDocsConfig) -> Files:
-    """Show Git revision dates only for pages present in the current commit.
+    """Publish raw agent skill files and show Git dates only for committed pages.
 
     New local pages have no revision date. Excluding them also prevents the
     date plugin from computing inconsistent first/last build-time fallbacks.
     """
+    _add_agent_skill_files(files, config)
     plugin = config.plugins.get("git-revision-date-localized")
     git = shutil.which("git")
     if plugin is None or git is None:

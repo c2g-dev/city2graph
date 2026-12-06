@@ -16,6 +16,7 @@ latest documentation.
 - [Open-access paper](https://city2graph.net/latest/paper.html): Author-written abstract, complete citation metadata, DOI, licence, and links to the Version of Record.
 - [Version of Record PDF](https://city2graph.net/latest/assets/papers/sato2026city2graph.pdf): Open-access publisher PDF under the CC BY 4.0 licence.
 - [Installation](https://city2graph.net/latest/installation.html): pip, conda-forge, PyTorch CPU, and supported CUDA installation options.
+- [Agent Skill (SKILL.md)](https://city2graph.net/latest/agent-skills.html): One-command installation (`npx skills add c2g-dev/city2graph`), downloadable ZIP bundle, and raw `SKILL.md` for AI coding agents.
 - [Tutorials](https://city2graph.net/latest/examples/index.html): Task-oriented notebooks and applied projects.
 - [Python API reference](https://city2graph.net/latest/api/index.html): Public modules and functions organised by task.
 
@@ -83,6 +84,23 @@ under the BSD 3-Clause License on GitHub.
 - [Mobility](https://city2graph.net/latest/api/mobility.html): Convert origin–destination data to weighted graphs.
 - [Proximity](https://city2graph.net/latest/api/proximity.html): Build proximity, contiguity, bridge, grouping, and directed graphs.
 - [Metapath](https://city2graph.net/latest/api/metapath.html): Materialise metapath-derived relations.
+- [Utils](https://city2graph.net/latest/api/utils.html): Convert between GeoDataFrames, NetworkX, and rustworkx, compute network costs and isochrones, create tessellations, and plot graphs.
+
+## Agent Skill
+
+City2Graph ships an official Agent Skill following the open `SKILL.md` specification for Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, Antigravity, and compatible AI agents.
+
+- [Agent Skill guide & installers](https://city2graph.net/latest/agent-skills.html): One-line CLI install (`npx skills add c2g-dev/city2graph`), `curl` + `unzip` installers, and Claude.ai ZIP instructions.
+- [Raw SKILL.md](https://city2graph.net/latest/skills/city2graph/SKILL.md): Choice of data source, relation, and analysis, with short examples and checks.
+- [Skill reference: Data](https://city2graph.net/latest/skills/city2graph/references/data.md): Local GIS files and tables, and Overture Maps roads, buildings, places, land use, water, and administrative areas.
+- [Skill reference: Morphology](https://city2graph.net/latest/skills/city2graph/references/morphology.md): Street networks, buildings, the space around them, and urban form.
+- [Skill reference: Transportation](https://city2graph.net/latest/skills/city2graph/references/transportation.md): GTFS, feeds generated from OpenStreetMap or your own tables, walk-plus-transit travel, proposed lines, and GBFS.
+- [Skill reference: Mobility](https://city2graph.net/latest/skills/city2graph/references/mobility.md): Commuting, migration, and other origin-destination flows.
+- [Skill reference: Proximity](https://city2graph.net/latest/skills/city2graph/references/proximity.md): Shared borders, proximity graphs, and links between layers.
+- [Skill reference: Metapath](https://city2graph.net/latest/skills/city2graph/references/metapath.md): Indirect links across layers.
+- [Skill reference: Graph](https://city2graph.net/latest/skills/city2graph/references/graph.md): PyTorch Geometric conversion, model training, and mapping predictions.
+- [Skill reference: Utils](https://city2graph.net/latest/skills/city2graph/references/utils.md): Distances, travel times, catchments, centrality, closures, NetworkX and rustworkx conversion, and maps.
+- [Downloadable ZIP archive](https://city2graph.net/latest/skills/city2graph.zip): Complete `city2graph/` skill folder packaged for direct upload or offline unpacking.
 
 ## Project
 

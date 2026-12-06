@@ -220,6 +220,7 @@ extra:
 nav:
   - Home: index.md
   - Installation: installation.md
+  - Agent Skill: agent-skills.md
   - Examples:
       - Overview of City2Graph Examples: examples/index.md
       - Metapath Construction for Heterogeneous GNNs: examples/add_metapaths.md

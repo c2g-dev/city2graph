@@ -183,3 +183,16 @@ The core installation includes:
 
 PyTorch and PyTorch Geometric are required only for PyG conversion and graph
 neural network workflows.
+
+## AI Agent Skill
+
+Install the official City2Graph Agent Skill (`SKILL.md`) for Claude Code, Codex,
+Cursor, Gemini CLI, GitHub Copilot, Antigravity, and compatible AI assistants:
+
+```bash
+npx skills add c2g-dev/city2graph
+```
+
+See the [Agent Skill guide](agent-skills.md) for `curl` one-liners without
+Node.js, a downloadable `.zip` archive for Claude.ai, and direct raw `SKILL.md`
+links.

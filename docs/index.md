@@ -99,6 +99,8 @@ Install `city2graph[cpu]` or a CUDA extra when you also need PyTorch Geometric.
 See the [installation guide](installation.md) for a package comparison,
 supported Python and CUDA versions, and conda-forge instructions.
 
+Using an AI coding agent? Install the official [City2Graph Agent Skill](agent-skills.md) with `npx skills add c2g-dev/city2graph` or download the ready-to-use ZIP bundle.
+
 === "Morphology"
 
     ```python
