@@ -256,9 +256,14 @@ def test_missing_css_assets_fail_the_build(docs_config: SimpleNamespace) -> None
 
 def test_on_files_registers_agent_skill_files_and_zip(docs_config: SimpleNamespace) -> None:
     """Register raw skill markdown files and a downloadable zip as static site outputs."""
-    skill_src = Path(hooks.__file__).resolve().parents[1] / "skills" / "city2graph" / "SKILL.md"
+    skill_dir = Path(hooks.__file__).resolve().parents[1] / "skills" / "city2graph"
+    skill_src = skill_dir / "SKILL.md"
     if not skill_src.is_file():
         pytest.skip("Bundled skills/ directory is absent outside a repository checkout")
+
+    expected_rel = sorted(
+        path.relative_to(skill_dir).as_posix() for path in skill_dir.rglob("*.md") if path.is_file()
+    )
 
     file_types = pytest.importorskip("mkdocs.structure.files")
     files = file_types.Files([])
@@ -268,9 +273,7 @@ def test_on_files_registers_agent_skill_files_and_zip(docs_config: SimpleNamespa
     hooks.on_files(files, cast("MkDocsConfig", docs_config))
     registered = {f.src_uri: f for f in files}
     assert {
-        "skills/city2graph/SKILL.md",
-        "skills/city2graph/references/api-reference.md",
-        "skills/city2graph/references/workflows-and-patterns.md",
+        *(f"skills/city2graph/{rel}" for rel in expected_rel),
         "skills/city2graph.zip",
     }.issubset(registered)
     assert not registered["skills/city2graph/SKILL.md"].is_documentation_page()
@@ -287,8 +290,4 @@ def test_on_files_registers_agent_skill_files_and_zip(docs_config: SimpleNamespa
     assert archive.is_file()
     with zipfile.ZipFile(archive) as zf:
         names = set(zf.namelist())
-    assert {
-        "city2graph/SKILL.md",
-        "city2graph/references/api-reference.md",
-        "city2graph/references/workflows-and-patterns.md",
-    }.issubset(names)
+    assert names == {f"city2graph/{rel}" for rel in expected_rel}

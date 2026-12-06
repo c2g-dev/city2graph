@@ -1,11 +1,11 @@
 ---
 name: city2graph
-description: Builds and analyses urban, transport, and spatial networks in pure Python with City2Graph (city2graph) from custom GIS/tabular data (Shapefile, GeoPackage, GeoJSON, GeoDataFrames, CSV OD tables, custom transit routes) or open data (Overture Maps, OpenStreetMap, GTFS, GBFS), with no Java, routing server, database server, or PyTorch required. Use when turning custom or Overture roads into directed routable graphs with speeds and one-way rules; computing walking, driving, or multimodal transit catchments (isochrones), fast OD travel-time matrices, or k-nearest facility access; generating synthetic GTFS from OpenStreetMap when no feed exists or testing proposed transit lines; analysing OD mobility/migration flows, urban morphology (buildings, plots, streets, dual networks), road-distance spatial weights (KNN, radius, Delaunay, Gabriel, RNG, Waxman, contiguity), centrality, disruption simulations, or multi-layer metapaths; or converting across GeoPandas, NetworkX, rustworkx, and optional PyTorch Geometric.
+description: "Builds, combines, and analyses urban and spatial networks in Python with City2Graph: streets, buildings, public transport, zones, points of interest, and mobility flows, separately or as one multi-layer graph. Accepts local GIS files, GeoDataFrames, and CSV tables, Overture Maps, GTFS, and GBFS, and generates GTFS from OpenStreetMap or custom route tables when no feed exists. Use for isochrones, travel times and access to facilities, centrality, road-closure and transit scenarios, urban form, proximity and contiguity graphs, spatial weights, commuting and migration flows, or conversion between GeoPandas, NetworkX, and PyTorch Geometric. Not for raster or satellite imagery, or for graphs without a spatial component."
 license: BSD-3-Clause
-compatibility: Requires Python 3.12-3.14 and city2graph (pip install city2graph). PyTorch and PyTorch Geometric (city2graph[cpu] or CUDA extras) are optional and needed only for PyG tensor conversion. No credentials; network access is needed only when fetching Overture Maps or OpenStreetMap data.
+compatibility: Requires Python 3.12-3.14 and city2graph (pip install city2graph). PyTorch and PyTorch Geometric are optional and needed only for tensor conversion. No credentials. Network access is needed only to download Overture Maps or OpenStreetMap data.
 metadata:
   version: "1.0"
-  last-reviewed: "2026-12-02"
+  last-reviewed: "2026-12-04"
   upstream-version: "1.2.0"
   skill-author: Yuta Sato
   homepage: https://city2graph.net
@@ -15,249 +15,233 @@ metadata:
 
 # City2Graph
 
-City2Graph (`import city2graph as c2g`) turns geospatial and tabular urban data into ready-to-analyse graphs in pure Python, with no Java runtime, routing server, database server, or PyTorch required for core workflows. Every graph stays editable and moves cleanly between **GeoPandas** (mapping), **NetworkX** (network analysis), **rustworkx** (fast large-scale shortest paths and centrality), and optionally **PyTorch Geometric** (GNNs).
+City2Graph (`import city2graph as c2g`) turns geospatial and tabular data into graphs stored as ordinary GeoDataFrames, so that every result can be filtered, joined, mapped, and exported. One set of functions covers streets, buildings, public transport, zones, points, and flows, and the layers can be joined into one graph.
 
-## Works With Both Custom Local Data and Open Data
+## When to use it
 
-City2Graph accepts **your own local datasets** directly as GeoDataFrames or DataFrames, alongside built-in open-data loaders:
+Use it when the question depends on how places are **connected**: along streets, by public transport, by shared borders, by closeness, or by movement of people and goods.
 
-- **Custom local vector files** (GeoPackage, Shapefile, GeoJSON, GeoParquet, or database query results read with `gpd.read_file`): private or municipal road networks (including campus, pedestrian, or proposed streets), building footprints, land parcels, census zones, hexagons/grids, and facility or POI points.
-- **Custom transit & scenario tables**: define proposed bus, tram, or rail lines, express/local stop patterns, and headways in plain DataFrames with `create_gtfs`, then compare accessibility before and after an intervention.
-- **Custom OD tables & existing graphs**: edge-list CSVs or square adjacency matrices (`od_matrix_to_graph`), plus existing NetworkX graphs (`nx_to_gdf`).
-- **Built-in open-data loaders**: Overture Maps (`load_overture_data`, `process_overture_segments`, `get_boundaries`), OpenStreetMap public transport (`load_osm_transport`), agency GTFS ZIP archives (`load_gtfs`), and shared-mobility GBFS feeds (`load_gbfs`).
+Choose another approach for:
 
-## Real-World Use Cases -> Start Here
+- Map layers, overlays, and joins with no network: GeoPandas alone is enough.
+- Turn-by-turn directions, live traffic, or the exact itinerary for one departure time. City2Graph uses average travel times and frequencies.
+- Raster data and satellite imagery.
+- Social, citation, or other graphs without coordinates: use NetworkX or PyTorch Geometric directly.
 
-| What the User Wants to Do | City2Graph Functions |
-| :--- | :--- |
-| Turn my own road Shapefile/GeoPackage into a routable directed graph (with one-way rules and custom speeds/costs) | `segments_to_graph`, `remove_isolated_components`, `clip_graph`, `filter_graph_by_distance` |
-| Download Overture Maps roads and buildings and build a car, bicycle, or walking routing network with speed limits | `load_overture_data`, `process_overture_segments`, `segments_to_graph`, `remove_isolated_components` |
-| Compute 5/10/15-minute walking, driving, or multimodal transit catchments (isochrones), optionally with clean hole-filled footprints | `create_isochrone` (with `threshold=[...]`, `method="buffer"`, `fill_holes=True`, `cut_edge_types`) |
-| Measure travel times or road distances between origins and facilities (e.g. homes to k nearest hospitals/schools) | `network_costs` (DataFrame), `network_cost_matrix` (sparse CSR matrix), both with `connect_to="edge"` |
-| Analyse public transport in a city with **no GTFS feed** (or compare cities under uniform assumptions) | `load_osm_transport`, `get_gtfs_summary`, `travel_summary_graph`, `save_gtfs` |
-| Load a large agency GTFS ZIP (including peak-hour / date filtering) or shared-mobility GBFS bike/scooter feed | `load_gtfs`, `travel_summary_graph`, `get_od_pairs`, `load_gbfs` |
-| Test a proposed bus/rail line, timetable, or frequency change ("what-if" transport planning) | `create_gtfs`, `get_gtfs_summary`, `travel_summary_graph`, `save_gtfs` |
-| Simulate closing a road, bridge, or transit station and measure network disruption or stop/street centrality | `gdf_to_nx`, `nx_to_rx`, `rx_to_nx`, `nx_to_gdf`, `network_costs`, `plot_graph` |
-| Build spatial weights or point/zone proximity graphs using **real road-network distance** (or Euclidean / Manhattan) | `knn_graph`, `fixed_radius_graph`, `delaunay_graph`, `gabriel_graph`, `relative_neighborhood_graph`, `euclidean_minimum_spanning_tree`, `waxman_graph`, `contiguity_graph` |
-| Connect multiple urban layers (e.g. buildings, streets, bus stops, POIs, census tracts) into one graph | `bridge_nodes`, `group_nodes`, `place_to_movement_graph` |
-| Analyse urban form (buildings, enclosed plots/tessellations, streets) at multiple scales, or build dual (street-as-node) graphs | `morphological_graph`, `morphological_graphs`, `create_tessellation`, `dual_graph`, `place_to_place_graph`, `movement_to_movement_graph` |
-| Turn commuting, migration, or bike-share OD tables into weighted spatial flow networks | `od_matrix_to_graph` |
-| Find indirect multi-layer connections (e.g. shops within 5 minutes via streets or transit) | `add_metapaths`, `add_metapaths_by_weight` |
-| Train Graph Neural Networks on the same urban graph and map predictions back to GIS layers (optional) | `is_torch_available`, `gdf_to_pyg`, `pyg_to_gdf`, `nx_to_pyg`, `pyg_to_nx` |
-
-## Installation
-
-Core installation (Python 3.12-3.14; includes GeoPandas, NetworkX, rustworkx, and DuckDB, without PyTorch):
+## Install
 
 ```bash
-pip install city2graph
-# or
-conda install -c conda-forge city2graph
+pip install city2graph              # core: GeoPandas, NetworkX, rustworkx, DuckDB
+pip install matplotlib              # static maps
+pip install "city2graph[cpu]"       # optional: PyTorch Geometric conversion
 ```
 
-Optional PyTorch Geometric support (only when exporting `Data` / `HeteroData` tensors):
+This skill was tested with City2Graph 1.2.0. Check with `python -c "import city2graph; print(city2graph.__version__)"`, and use `help(c2g.<function>)` if another version behaves differently.
 
-```bash
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-pip install "city2graph[cpu]"
-```
+## Find the right function
 
-For GPU builds (`cu126`, `cu128`, `cu130`, `cu132`), install `torch` and `torchvision` from the matching PyTorch CUDA index before `pip install "city2graph[<extra>]"`. Check availability with `c2g.is_torch_available()`.
+City2Graph has eight modules, and each has one reference file. All functions are called as `c2g.<function>`. Start from the data, choose the relation, then choose the analysis or output. Any row of one table can be combined with any row of the next.
 
-## Essential Rules Before Writing Code
+### 1. Data at hand
 
-1. **Use a projected metric CRS (metres).** Lengths, buffers, search radii, tessellations, and distance thresholds use the CRS units of the input GeoDataFrames. Always call `.to_crs(...)` on WGS84 (`EPSG:4326`) inputs before building graphs or measuring distances.
-2. **Know the two graph formats:**
-   - **Single-layer (homogeneous):** `(nodes_gdf, edges_gdf)` where `nodes_gdf.index` holds node IDs and `edges_gdf.index` is a MultiIndex `(source_id, target_id)` (or `(source_id, target_id, key)` for multigraphs).
-   - **Multi-layer (heterogeneous):** `(nodes_dict, edges_dict)` where `nodes_dict[node_type]` is a GeoDataFrame and `edges_dict[(src_type, relation, dst_type)]` is an edge GeoDataFrame.
-3. **Choose GeoDataFrames or NetworkX at creation time:** builders return GeoDataFrames by default (`as_nx=False` or `None`) and return a NetworkX graph when `as_nx=True`. Validate custom inputs early with `c2g.validate_gdf(nodes, edges)`.
+| Starting point | Load | Before building a graph | Read |
+| :--- | :--- | :--- | :--- |
+| Roads, buildings, parcels, zones, or facilities in any GIS file or table | `gpd.read_file(...)` | `.to_crs(<projected CRS>)`, and `.explode(ignore_index=True)` for roads | [data](references/data.md) |
+| **Overture Maps**, open data worldwide: roads, buildings, places, land use, water, administrative areas | `load_overture_data(area=..., types=[...])` | `process_overture_segments(...)` for roads | [data](references/data.md) |
+| GTFS feed | `load_gtfs("feed.zip")` | Choose one date and a time window | [transportation](references/transportation.md) |
+| Public transport without a feed, from OpenStreetMap | `load_osm_transport(place_name=..., modes=[...])` | Read the assumptions in `get_gtfs_summary(con)` | [transportation](references/transportation.md) |
+| Planned routes in tables | `create_gtfs({...}, headway_secs=...)` | Give stops in running order | [transportation](references/transportation.md) |
+| Shared bikes or scooters | `load_gbfs("folder/")` | Build points from the station table | [transportation](references/transportation.md) |
+| Origin-destination table or matrix | `pd.read_csv(...)` | Matching zone polygons or points | [mobility](references/mobility.md) |
+| A spatial NetworkX graph | `nx_to_gdf(graph)` | Confirm the CRS | [utils](references/utils.md) |
 
-## Quick Recipes for Common Use Cases
+Sources can be mixed, for example local facilities on Overture streets with an agency GTFS feed. Reproject everything to the same CRS first.
 
-### 1. Custom Local Roads & Facilities -> Routing, Catchments, and Closure Simulation
+### 2. Relation to represent
 
-Works with any local Shapefile, GeoPackage, or GeoJSON of streets, paths, or corridors:
+| Relation | Function | Read |
+| :--- | :--- | :--- |
+| Streets that meet at junctions | `segments_to_graph` | [morphology](references/morphology.md) |
+| Buildings, the space around them, and streets | `morphological_graph`, `morphological_graphs` for several radii | [morphology](references/morphology.md) |
+| Streets as nodes | `dual_graph` | [utils](references/utils.md) |
+| Stops linked by services | `travel_summary_graph` | [transportation](references/transportation.md) |
+| Movement between places | `od_matrix_to_graph` | [mobility](references/mobility.md) |
+| Zones or parcels that share a border | `contiguity_graph` | [proximity](references/proximity.md) |
+| Points near each other, by straight line or along streets | `knn_graph`, `fixed_radius_graph`, `delaunay_graph`, `gabriel_graph`, `relative_neighborhood_graph`, `euclidean_minimum_spanning_tree`, `waxman_graph` | [proximity](references/proximity.md) |
+| Features of different layers near each other | `bridge_nodes` | [proximity](references/proximity.md) |
+| Points inside polygons | `group_nodes` | [proximity](references/proximity.md) |
+| Indirect links through other layers | `add_metapaths`, `add_metapaths_by_weight` | [metapath](references/metapath.md) |
+
+### 3. Analysis or output
+
+| Question or target | Function | Read |
+| :--- | :--- | :--- |
+| How far, or how long, to the nearest facilities? | `network_costs` (table), `network_cost_matrix` (sparse) | [utils](references/utils.md) |
+| What can be reached within a distance or time? | `create_isochrone` | [utils](references/utils.md) |
+| The same by walking and public transport | Layers joined with `bridge_nodes`, then the two rows above | [transportation](references/transportation.md) |
+| Which streets, stops, or zones matter most? | `gdf_to_nx`, a NetworkX measure, then `nx_to_gdf` | [utils](references/utils.md) |
+| What changes after a closure, a new line, or a new facility? | Edit the rows, run the same analysis again, compare | [utils](references/utils.md), [transportation](references/transportation.md) |
+| Which part of the network is connected or nearby? | `remove_isolated_components`, `clip_graph`, `filter_graph_by_distance` | [utils](references/utils.md) |
+| GIS file or map | `edges.reset_index().to_file(...)`, `.plot()`, `plot_graph` | [utils](references/utils.md) |
+| NetworkX or rustworkx | `gdf_to_nx`, `nx_to_rx`, and the reverse functions | [utils](references/utils.md) |
+| PyTorch Geometric | `gdf_to_pyg`, `pyg_to_gdf` | [graph](references/graph.md) |
+
+Each reference lists every function of its module with parameters, defaults, and return values, followed by tested examples. Open only the ones that the task needs.
+
+## The shared data model
+
+- **One layer:** `(nodes, edges)`. Node IDs are in `nodes.index`. Edge endpoints are in the first two levels of `edges.index`, `(source, target)` or `(source, target, key)`.
+- **Several layers:** `({"building": gdf, "street": gdf}, {("building", "faces", "street"): gdf})`. Keys of the edge dictionary are `(source type, relation, target type)`.
+- Functions that analyse or convert graphs accept both forms. Extra columns stay attached. `c2g.validate_gdf(nodes, edges)` checks a graph assembled by hand.
+- Distances, radii, and buffers are in CRS units. Use a projected CRS in metres.
+- Costs go in an edge column, for example `edges["walk_sec"] = edges.length / 1.25`, and are passed by name.
+
+## Examples
+
+Each example runs on its own with local files. Replace paths, column names, and the CRS.
+
+### Access to facilities and catchments from local files
 
 ```python
 import geopandas as gpd
 import city2graph as c2g
 
-roads = gpd.read_file("my_roads.gpkg").to_crs(epsg=27700)  # projected metres
-homes = gpd.read_file("homes.gpkg").to_crs(epsg=27700)
-clinics = gpd.read_file("clinics.gpkg").to_crs(epsg=27700)
+crs = 27700  # projected CRS in metres for the study area
+roads = gpd.read_file("roads.gpkg").to_crs(crs).explode(ignore_index=True)
+homes = gpd.read_file("homes.gpkg").to_crs(crs)
+facilities = gpd.read_file("facilities.gpkg").to_crs(crs)
 
-# Build directed road graph (omit oneway_col if all segments are two-way)
-nodes, edges = c2g.segments_to_graph(roads, directed=True, oneway_col="oneway")
-edges["travel_time_sec"] = edges.geometry.length / (edges["speed_kph"].fillna(40.0) / 3.6)
+# Walking: streets work in both directions
+nodes, edges = c2g.segments_to_graph(roads, directed=False)
+nodes, edges = c2g.remove_isolated_components((nodes, edges))
+edges["walk_sec"] = edges.length / 1.25
 
-# Keep the largest mutually reachable component so one-way stubs do not break routing
-nodes, edges = c2g.remove_isolated_components((nodes, edges), directed=True, connectivity="strong")
+# Driving uses one-way streets instead:
+#   c2g.segments_to_graph(roads, directed=True, oneway_col="oneway")
 
-# Travel time from every home to its 3 nearest clinics within 15 min, snapping onto road edges
-access = c2g.network_costs(
-    origins=homes,
-    destinations=clinics,
+home_points = homes.set_geometry(homes.representative_point())
+costs = c2g.network_costs(
+    home_points,
+    facilities,
     graph=(nodes, edges),
-    weight="travel_time_sec",
-    directed=True,
+    weight="walk_sec",
     k=3,
-    threshold=900,
     connect_to="edge",
-    max_connection_distance=250,
-    include_connection_distance=True,
-)
+    include_connection_distance=True,  # metres between the places and the street
+)  # origin, destination, cost, connection_distance; unreachable pairs are absent
+costs["total_sec"] = costs["cost"] + costs["connection_distance"] / 1.25
+homes["mean_walk_min"] = costs.groupby("origin")["total_sec"].mean() / 60
 
-# 5-, 10-, and 15-minute driving catchments around clinics in one pass
-catchments = c2g.create_isochrone(
+reach = c2g.create_isochrone(
     nodes=nodes,
     edges=edges,
-    center_point=clinics.geometry,
-    threshold=[300, 600, 900],
-    edge_attr="travel_time_sec",
+    center_point=facilities.geometry,
+    threshold=[120, 300],
+    edge_attr="walk_sec",
     method="buffer",
-    buffer_distance=30,
-    fill_holes=True,
+    buffer_distance=25,
 )
-
-# Disruption test: drop a closed bridge/segment and recompute immediately
-open_edges = edges.loc[edges["road_id"] != "bridge_01"]
-after_closure = c2g.network_costs(
-    homes, clinics, graph=(nodes, open_edges), weight="travel_time_sec", directed=True, k=1
-)
+homes.to_file("access.gpkg", layer="homes")
+reach.to_file("access.gpkg", layer="catchments")
 ```
 
-### 2. Overture Maps -> Directed Car, Bike, or Walk Graph
+### Several layers in one graph
 
 ```python
+import geopandas as gpd
 import city2graph as c2g
 
-raw = c2g.load_overture_data(
-    place_name="Liverpool, UK",
-    types=["segment", "connector"],
-    save_to_file=False,
-    return_data=True,
-)
-car_segs = c2g.process_overture_segments(
-    segments_gdf=raw["segment"].to_crs(epsg=27700),
-    connectors_gdf=raw["connector"].to_crs(epsg=27700),
-    travel_mode="car",  # also "bicycle", "foot", "bus", "truck", "all", etc.
-    get_speed=True,  # adds max_speed_kph (converts mph automatically)
-    get_barriers=False,
-)
-nodes, edges = c2g.segments_to_graph(car_segs, directed=True, oneway_col="oneway")
-edges["travel_time_sec"] = edges.geometry.length / (edges["max_speed_kph"].fillna(50.0) / 3.6)
-nodes, edges = c2g.remove_isolated_components((nodes, edges), directed=True, connectivity="strong")
+buildings = gpd.read_file("buildings.gpkg").to_crs(27700)
+roads = gpd.read_file("roads.gpkg").to_crs(27700).explode(ignore_index=True)
+facilities = gpd.read_file("facilities.gpkg").to_crs(27700)
+
+# Cells around buildings ("place"), streets ("movement"), and how they touch
+nodes, edges = c2g.morphological_graph(buildings, roads, primary_barrier_col=None)
+
+# Add another layer: the cell in which each facility stands
+nodes["facility"] = facilities
+cells = nodes["place"].set_geometry("tessellation_geometry")  # node geometry is a centre point
+_, inside = c2g.group_nodes(cells, facilities)
+edges[("place", "contains", "facility")] = inside[("polygon", "covers", "point")]
+print({relation: len(table) for relation, table in edges.items()})
 ```
 
-### 3. Public Transport: Agency GTFS, Synthetic OSM GTFS (No Feed Needed), or Custom Scenario
+### Analyse in NetworkX and return to GIS
 
 ```python
+import geopandas as gpd
+import networkx as nx
+import pandas as pd
 import city2graph as c2g
 
-# A) Official GTFS ZIP (handles large multi-million-row feeds in DuckDB)
-# con = c2g.load_gtfs("agency_gtfs.zip")
-
-# B) Synthetic GTFS from OpenStreetMap when no agency feed exists
-con = c2g.load_osm_transport(
-    place_name="Tokyo 23 wards, Japan",
-    modes=["subway", "train", "light_rail"],
-)
-report = c2g.get_gtfs_summary(con)  # inspect generated assumptions and skipped relations
-
-# Stop-to-stop graph (edges include travel_time_sec and frequency)
-stop_nodes, transit_edges = c2g.travel_summary_graph(con, directed=True)
-
-# Export as a standard GTFS ZIP if needed elsewhere
-c2g.save_gtfs(con, "tokyo_synthetic_gtfs.zip", overwrite=True)
-```
-
-To test a **proposed transit line or schedule** from your own tables, call `c2g.create_gtfs(data, services=..., service_date=...)` with `routes`, `stops`, `patterns`, and `stop_sequences` DataFrames (full example in [Workflows and Patterns](references/workflows-and-patterns.md)). Load bike/scooter GBFS directories with `c2g.load_gbfs(path)`.
-
-### 4. Road-Network Spatial Weights, Layer Bridging, and OD Flows
-
-```python
-import city2graph as c2g
-
-# Spatial graphs measured along real streets (also supports "euclidean" and "manhattan")
-poi_nodes, poi_edges = c2g.knn_graph(pois, k=5, distance_metric="network", network_gdf=road_edges)
-zone_nodes, zone_edges = c2g.contiguity_graph(
-    zones, contiguity="queen", distance_metric="network", network_gdf=road_edges
-)
-
-# Connect custom layers: streets <-> stations within 250 m, and zones -> contained POIs
-_, access_edges = c2g.bridge_nodes(
-    {"street": walk_nodes, "station": stop_nodes}, proximity_method="fixed_radius", radius=250
-)
-grouped_nodes, grouped_edges = c2g.group_nodes(zones, pois)
-
-# Commuting / migration / bike-share OD table -> weighted spatial flow graph
-flow_nodes, flow_edges = c2g.od_matrix_to_graph(
-    od_df,
+zones = gpd.read_file("zones.gpkg").to_crs(27700)
+trips = pd.read_csv("od.csv")
+nodes, edges = c2g.od_matrix_to_graph(
+    trips,
     zones,
     zone_id_col="zone_id",
     source_col="origin",
     target_col="destination",
     weight_cols=["flow"],
-    directed=True,
-)
+)  # flows within a zone are left out unless include_self_loops=True
+
+graph = c2g.gdf_to_nx(nodes, edges, directed=True)
+nx.set_node_attributes(graph, nx.pagerank(graph, weight="flow"), "pagerank")
+ranked, _ = c2g.nx_to_gdf(graph)  # original IDs and geometry are restored
+ranked.drop(columns="zone_id", errors="ignore").to_file("hubs.gpkg")
 ```
 
-### 5. Urban Morphology, Dual Street Networks, Metapaths, and Fast / Optional GNN Backends
+For PyTorch Geometric, `data = c2g.gdf_to_pyg(nodes, edges, node_feature_cols=[...])` keeps IDs, geometry, and CRS for the way back with `c2g.pyg_to_gdf(data)`.
 
+### Open data only
+
+<!-- requires-network -->
 ```python
-import rustworkx as rx
 import city2graph as c2g
 
-# Multi-scale urban morphology from custom or Overture buildings + streets
-# (For Overture streets, run process_overture_segments with travel_mode=None, get_barriers=True)
-by_radius = c2g.morphological_graphs(
-    buildings_gdf=buildings,
-    segments_gdf=streets,
-    center_point=center_pt,
-    distances=[300, 600],
-    primary_barrier_col=None,  # use "barrier_geometry" for Overture processed segments
+# Streets from Overture Maps
+raw = c2g.load_overture_data(
+    place_name="Liverpool, UK", types=["segment", "connector"], save_to_file=False
 )
-
-# Dual (street-segment-as-node) graph for street hierarchy / space-syntax workflows
-dual_nodes, dual_edges = c2g.dual_graph((road_nodes, road_edges))
-
-# Indirect connections across a multi-layer graph within a 5-minute travel-time budget
-mp_nodes, mp_edges = c2g.add_metapaths_by_weight(
-    nodes=node_layers,
-    edges=edge_layers,
-    weight="travel_time_sec",
-    threshold=300,
-    new_relation_name="within_5min",
-    endpoint_type="amenity",
+streets = c2g.process_overture_segments(
+    raw["segment"].to_crs(27700),
+    connectors_gdf=raw["connector"].to_crs(27700),
+    travel_mode="car",
+    get_speed=True,
+    get_barriers=False,
 )
+nodes, edges = c2g.segments_to_graph(streets, directed=True, oneway_col="oneway")
 
-# Fast Rust-backed centrality and back to GeoDataFrames for mapping
-G_rx = c2g.nx_to_rx(c2g.gdf_to_nx(road_nodes, road_edges, directed=True))
-for idx, score in rx.betweenness_centrality(G_rx).items():
-    G_rx[idx]["betweenness"] = score
-scored_nodes, _ = c2g.nx_to_gdf(c2g.rx_to_nx(G_rx))
-
-# Optional PyTorch Geometric export and GIS round-trip
-if c2g.is_torch_available():
-    pyg_graph = c2g.gdf_to_pyg(
-        scored_nodes, road_edges, node_feature_cols=["betweenness"], directed=True, keep_geom=True
-    )
-    mapped_nodes, mapped_edges = c2g.pyg_to_gdf(pyg_graph, keep_geom=True)
+# Public transport generated from OpenStreetMap, with no GTFS feed
+con = c2g.load_osm_transport(place_name="Liverpool, UK", modes=["train"])
+print(c2g.get_gtfs_summary(con)["assumptions"])  # headway, speed, and hours are modelled
+stops, rides = c2g.travel_summary_graph(con, directed=True)
 ```
 
-## Key Guardrails
+## Check before reporting results
 
-- **Always reproject to metres first:** geometric buffers, radii, tessellations, and network distances follow the input CRS units.
-- **Separate Overture routing and morphology passes:** pass `travel_mode="car"|"bicycle"|"foot"` for directed routing, and keep `travel_mode=None, get_barriers=True` for `morphological_graph`.
-- **Use `connectivity="strong"` on directed road networks** before OD routing to remove one-way dead ends.
-- **Use `directed=True` or `canonicalize_edges(edges)` before `gdf_to_pyg`** when edges come from a directed source storing both `(u, v)` and `(v, u)` rows.
-- **Inspect `get_gtfs_summary(con)` on synthetic GTFS feeds** and state that OSM-generated timetables are modelled schedules unvalidated against agency timetables.
-- **Clip water bodies after `create_isochrone(..., method="buffer", fill_holes=True)`** because hole filling removes all interior rings.
-- **Cite the paper in academic work:** Sato, Y., Pietrostefani, E., Mahabir, R., & Arribas-Bel, D. (2026), *Computers, Environment and Urban Systems*, 130, 102492 (`https://doi.org/10.1016/j.compenvurbsys.2026.102492`).
+These mistakes raise no error and give plausible numbers.
 
-## Bundled References
+| Mistake | What happens | Do this |
+| :--- | :--- | :--- |
+| `segments_to_graph(roads)` or `directed=True` without `oneway_col` | Every street becomes one-way in its drawn direction | `directed=False` for walking, `oneway_col=` for driving |
+| `oneway` from `process_overture_segments` taken as complete | Some motorways and trunk roads are two-way | Correct it as in [data](references/data.md) |
+| `create_isochrone(nodes=, edges=)` for driving | One-way streets are ignored | Pass `graph=c2g.gdf_to_nx(nodes, edges, directed=True, multigraph=True)` |
+| Misspelt `edge_attr` in `create_isochrone` | Length is used as the cost | Copy the column name from `edges.columns` |
+| MultiLineString roads | Those streets disappear | `.explode(ignore_index=True)` |
+| `filter_graph_by_distance` without a `length` column | Nothing is filtered | `edges["length"] = edges.length` |
+| Roads that cross without being split | Junctions are missing | Compare connected street length with the total |
+| Averages from `network_costs` | Unreachable origins are missing from the table | `.reindex(origins.index)` and count the gaps |
+| `.area` or `.length` of nodes from `morphological_graph` | The result is 0, because node geometry is a centre point | `.set_geometry("tessellation_geometry")` or `"segment_geometry"` |
+| `bridge_nodes` or `knn_graph` with lines or polygons | Distance is measured to centroids, so the closest street can be wrong | `gpd.sjoin_nearest` for the closest line or polygon |
+| `gdf_to_nx` without `multigraph=True` on streets | Parallel streets collapse into one | Pass `multigraph=True` |
+| `travel_time_sec` from `travel_summary_graph` as journey time | Waiting and changing lines are free | Add platforms and waits as in [transportation](references/transportation.md) |
+| Text or boolean columns in `node_feature_cols` | The feature is skipped | Encode as float and check `data.x.shape` |
+| A flow table taken at its name | House moves or round trips are reported as commuting | Compare inflow with outflow as in [mobility](references/mobility.md) |
+| Data clipped to the study area | Values near the edge are too low or too high | Use a margin, then keep the study area |
 
-Read these files only when detailed parameter tables or full end-to-end scripts are needed:
+Also state the CRS, speeds, date and time window, data source and release, and any filled values. Results from generated timetables describe a model of the network and need that label.
 
-- [API Reference](references/api-reference.md): Verified v1.2.0 signatures, parameters, and return types across all eight modules.
-- [Workflows and Patterns](references/workflows-and-patterns.md): Complete recipes for custom local GIS data, multimodal walk-plus-transit catchments, proposed transit scenarios, Overture routing and morphology, rustworkx centrality, metapaths, optional PyG round-trips, and troubleshooting.
+## Citation
+
+For academic work, cite Sato, Y., Pietrostefani, E., Mahabir, R., & Arribas-Bel, D. (2026), *Computers, Environment and Urban Systems*, 130, 102492, <https://doi.org/10.1016/j.compenvurbsys.2026.102492>.
