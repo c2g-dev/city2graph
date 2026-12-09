@@ -1134,6 +1134,97 @@ body {
   border: 0;
 }
 
+/* Full-text page (docs/paper-full-text.md) */
+.md-typeset .paper-meta {
+  color: var(--md-default-fg-color--light);
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+.md-typeset .paper-crossmark-block {
+  margin: 0.5rem 0 1rem;
+}
+
+.md-typeset .paper-crossmark-inline {
+  display: inline-block;
+  line-height: 0;
+}
+
+.md-typeset .paper-crossmark-inline img {
+  width: 130px;
+  height: auto;
+}
+
+.md-typeset .paper-figure,
+.md-typeset .paper-table {
+  margin: 1.75rem 0;
+}
+
+.md-typeset .paper-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  border-radius: 4px;
+}
+
+.md-typeset .paper-figure figcaption,
+.md-typeset .paper-table figcaption {
+  max-width: none;
+  margin: 0.6rem 0 0;
+  font-size: 0.68rem;
+  font-style: normal;
+  line-height: 1.55;
+  text-align: left;
+}
+
+.md-typeset .paper-table figcaption {
+  margin: 0 0 0.6rem;
+}
+
+.md-typeset .paper-table-scroll {
+  overflow-x: auto;
+}
+
+.md-typeset .paper-table table {
+  display: table;
+  width: 100%;
+  font-size: 0.62rem;
+  border-collapse: collapse;
+}
+
+.md-typeset .paper-table th,
+.md-typeset .paper-table td {
+  padding: 0.35rem 0.5rem;
+  vertical-align: top;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+}
+
+.md-typeset .paper-table-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.62rem;
+  color: var(--md-default-fg-color--light);
+}
+
+.md-typeset .paper-references {
+  font-size: 0.68rem;
+  line-height: 1.55;
+  list-style: none;
+  margin-left: 0;
+}
+
+.md-typeset .paper-references li {
+  margin-left: 0;
+  padding-left: 1.5em;
+  text-indent: -1.5em;
+  overflow-wrap: anywhere;
+}
+
+.md-typeset .paper-references li:target {
+  background: var(--md-accent-fg-color--transparent);
+}
+
 @media screen and (max-width: 44.984375em) {
   .md-typeset .paper-actions {
     align-items: stretch;

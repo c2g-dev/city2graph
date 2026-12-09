@@ -14,6 +14,7 @@ latest documentation.
 
 - [Overview](https://city2graph.net/latest/index.html): Capabilities, supported data, workflow guide, quickstart, and frequently asked questions.
 - [Open-access paper](https://city2graph.net/latest/paper.html): Author-written abstract, complete citation metadata, DOI, licence, and links to the Version of Record.
+- [Paper full text (HTML)](https://city2graph.net/latest/paper-full-text.html): Complete text of the published article with figures, tables, equations, and references, under the CC BY 4.0 licence.
 - [Version of Record PDF](https://city2graph.net/latest/assets/papers/sato2026city2graph.pdf): Open-access publisher PDF under the CC BY 4.0 licence.
 - [Installation](https://city2graph.net/latest/installation.html): pip, conda-forge, PyTorch CPU, and supported CUDA installation options.
 - [Agent Skill (SKILL.md)](https://city2graph.net/latest/agent-skills.html): One-command installation (`npx skills add c2g-dev/city2graph`), downloadable ZIP bundle, and raw `SKILL.md` for AI coding agents.
@@ -60,6 +61,7 @@ understanding of urban systems across disciplines. The library is released
 under the BSD 3-Clause License on GitHub.
 
 - [Paper landing page](https://city2graph.net/latest/paper.html)
+- [Full text (HTML)](https://city2graph.net/latest/paper-full-text.html)
 - [Direct PDF](https://city2graph.net/latest/assets/papers/sato2026city2graph.pdf)
 - [Formal publication on ScienceDirect](https://www.sciencedirect.com/science/article/pii/S0198971526000943)
 - [CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/)

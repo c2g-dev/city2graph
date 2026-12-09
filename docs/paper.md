@@ -22,7 +22,8 @@ urban systems. *Computers, Environment and Urban Systems*, 130, 102492.
 [https://doi.org/10.1016/j.compenvurbsys.2026.102492](https://doi.org/10.1016/j.compenvurbsys.2026.102492)
 
 <div class="paper-actions">
-  <a class="md-button md-button--primary" href="assets/papers/sato2026city2graph.pdf" target="_blank" rel="noopener">Open PDF</a>
+  <a class="md-button md-button--primary" href="paper-full-text.html">Read full text (HTML)</a>
+  <a class="md-button" href="assets/papers/sato2026city2graph.pdf" target="_blank" rel="noopener">Open PDF</a>
   <a class="md-button" href="assets/papers/sato2026city2graph.pdf" download>Download PDF</a>
   <a class="md-button" href="https://www.sciencedirect.com/science/article/pii/S0198971526000943" target="_blank" rel="noopener">View on ScienceDirect</a>
 </div>
