@@ -23,6 +23,8 @@
 {% set paper_abstract = "City2Graph is an open-source Python library that streamlines workflows for heterogeneous Graph Neural Networks (GNNs) in urban systems. Cities are complex systems of diverse spatial relations long modelled as graphs in network science, and recent advances in GNNs have further enabled the identification of non-linear patterns of urban complexity. Unlike homogeneous graphs with a single node and edge type, heterogeneous graphs with multiple types are receiving growing attention to accommodate richer information in GNNs. However, their diffusion remains constrained by fragmented graph construction processes across different data domains, and by the lack of a unified framework for converting constructed graphs into GNN-ready tensors. City2Graph standardises graph construction across domains of morphology, transportation, mobility, and proximity. The library supports conversions between spatial geometries, network topologies, and tensors for spatial analysis with visualisation, network analysis, and GNN training, respectively. City2Graph also supports metapath construction, capturing higher-order connections across node and edge types (e.g., areas linked via multimodal transit). The library’s efficacy was demonstrated through a case study on clustering urban functions in Liverpool, UK, using Graph Autoencoder models with three relation types: spatial contiguity, walk-based accessibility, and multimodal accessibility between census units. Compared with the homogeneous model, heterogeneous models identified spatially coherent clusters that aligned more closely with defined accessibility patterns. City2Graph enables reproducible workflows for heterogeneous GNNs and model interpretation, fostering comprehensive understanding of urban systems across disciplines. The library is released under the BSD 3-Clause License on GitHub." %}
 {% set paper_url = config.site_url ~ "paper.html" %}
 {% set paper_pdf_url = config.site_url ~ "assets/papers/sato2026city2graph.pdf" %}
+{% set paper_fulltext_url = config.site_url ~ "paper-full-text.html" %}
+{% set is_paper_page = page and page.url in ["paper.html", "paper-full-text.html"] %}
 {% if page and page.meta and page.meta.seo_title %}
   {% set breadcrumb_title = page.meta.seo_title %}
 {% elif page %}
@@ -44,7 +46,7 @@
 <meta name="readthedocs-addons-api-version" content="1" />
 <meta name="msvalidate.01" content="3D432290506EF3920BDC109217D96FED" />
 
-<meta property="og:type" content="{% if page and page.url == 'paper.html' %}article{% else %}website{% endif %}" />
+<meta property="og:type" content="{% if is_paper_page %}article{% else %}website{% endif %}" />
 <meta property="og:site_name" content="{{ config.site_name }}" />
 <meta property="og:title" content="{{ seo_title }}" />
 <meta property="og:description" content="{{ seo_description }}" />
@@ -61,11 +63,14 @@
 <meta name="twitter:image" content="{{ social_image }}" />
 <meta name="twitter:image:alt" content="{{ social_image_alt }}" />
 
-{% if page and page.url == "paper.html" %}
+{% if is_paper_page %}
 <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
 <meta name="googlebot" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
 <meta property="article:published_time" content="2026-07-31" />
 <meta property="article:section" content="Geographic Data Science" />
+{% endif %}
+
+{% if page and page.url == "paper.html" %}
 
 <meta name="citation_title" content="{{ paper_title }}" />
 <meta name="citation_author" content="Yuta Sato" />
@@ -84,7 +89,7 @@
 <meta name="citation_abstract" content="{{ paper_abstract }}" />
 <meta name="citation_keywords" content="Geospatial artificial intelligence; Graph representation learning; Urban morphology; Multimodal transportation; 15-minute accessibility; Overture Maps; Open source software" />
 <meta name="citation_pdf_url" content="{{ paper_pdf_url }}" />
-<meta name="citation_fulltext_html_url" content="{{ paper_url }}" />
+<meta name="citation_fulltext_html_url" content="{{ paper_fulltext_url }}" />
 <link rel="alternate" type="application/pdf" title="{{ paper_title }}" href="{{ paper_pdf_url }}" />
 {% endif %}
 
@@ -260,6 +265,62 @@
           "name": "Paper",
           "item": "{{ paper_url }}"
         }
+      ]
+    }
+  ]
+}
+</script>
+{% elif page and page.url == "paper-full-text.html" %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "{{ paper_fulltext_url }}#webpage",
+      "url": "{{ paper_fulltext_url }}",
+      "name": {{ seo_title | tojson }},
+      "description": {{ seo_description | tojson }},
+      "inLanguage": "en",
+      "isAccessibleForFree": true,
+      "license": "https://creativecommons.org/licenses/by/4.0/",
+      "mainEntity": {
+        "@type": "ScholarlyArticle",
+        "@id": "{{ paper_url }}#article",
+        "name": {{ paper_title | tojson }},
+        "headline": {{ paper_title | tojson }},
+        "url": "{{ paper_url }}",
+        "sameAs": [
+          "https://doi.org/10.1016/j.compenvurbsys.2026.102492",
+          "https://www.sciencedirect.com/science/article/pii/S0198971526000943"
+        ],
+        "identifier": {
+          "@type": "PropertyValue",
+          "propertyID": "DOI",
+          "value": "10.1016/j.compenvurbsys.2026.102492"
+        },
+        "author": [
+          {"@type": "Person", "name": "Yuta Sato", "sameAs": "https://orcid.org/0009-0004-7052-7163"},
+          {"@type": "Person", "name": "Elisabetta Pietrostefani"},
+          {"@type": "Person", "name": "Ron Mahabir"},
+          {"@type": "Person", "name": "Daniel Arribas-Bel"}
+        ],
+        "datePublished": "2026-07-31",
+        "isPartOf": {
+          "@type": "Periodical",
+          "name": "Computers, Environment and Urban Systems",
+          "issn": "0198-9715"
+        },
+        "license": "https://creativecommons.org/licenses/by/4.0/"
+      },
+      "isPartOf": {"@id": "https://city2graph.net/latest/#website"}
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Home", "item": "https://city2graph.net/latest/index.html"},
+        {"@type": "ListItem", "position": 2, "name": "Paper", "item": "{{ paper_url }}"},
+        {"@type": "ListItem", "position": 3, "name": "Full text", "item": "{{ paper_fulltext_url }}"}
       ]
     }
   ]

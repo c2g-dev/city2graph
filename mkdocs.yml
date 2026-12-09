@@ -199,6 +199,7 @@ markdown_extensions:
   - toc:
       permalink: true
   - attr_list
+  - footnotes
   - md_in_html
   - pymdownx.arithmatex:  # MathJax support
       generic: true
@@ -243,4 +244,6 @@ nav:
       - Data: api/data.md
       - Utils: api/utils.md
   - Contributing: contributing.md
-  - Paper: paper.md
+  - Paper:
+      - Overview: paper.md
+      - Full text: paper-full-text.md
