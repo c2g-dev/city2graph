@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 try:
     import matplotlib.pyplot as plt
     from matplotlib.axes import Axes
+    from matplotlib.collections import LineCollection
+    from matplotlib.collections import PathCollection
+    from matplotlib.colors import to_hex
 
     MATPLOTLIB_AVAILABLE = True
 except ImportError:
@@ -252,6 +255,26 @@ class TestPlotGraph:
             )
         finally:
             plt.close(fig)
+
+    @pytest.mark.skipif(not MATPLOTLIB_AVAILABLE, reason="Matplotlib not available")
+    @pytest.mark.parametrize("hetero", [False, True])
+    def test_default_colors_of_nodes_and_edges(
+        self,
+        sample_nodes_gdf: gpd.GeoDataFrame,
+        sample_edges_gdf: gpd.GeoDataFrame,
+        hetero: bool,
+    ) -> None:
+        """Edges must use their own default color instead of that of the nodes."""
+        returned = utils.plot_graph(
+            nodes={"place": sample_nodes_gdf} if hetero else sample_nodes_gdf,
+            edges={("place", "to", "place"): sample_edges_gdf} if hetero else sample_edges_gdf,
+        )
+        axis = np.ravel(np.asarray(returned, dtype=object))[0]
+        lines = next(c for c in axis.collections if isinstance(c, LineCollection))
+        points = next(c for c in axis.collections if isinstance(c, PathCollection))
+
+        assert {to_hex(color) for color in np.asarray(lines.get_edgecolor())} == {"#ffffff"}
+        assert {to_hex(color) for color in np.asarray(points.get_facecolor())} == {"#22d3ee"}
 
     @pytest.mark.skipif(not MATPLOTLIB_AVAILABLE, reason="Matplotlib not available")
     def test_plot_empty_gdf(self, empty_gdf: gpd.GeoDataFrame) -> None:
