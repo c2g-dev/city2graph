@@ -17,7 +17,6 @@ import logging
 import math
 import warnings
 from dataclasses import dataclass
-from itertools import combinations
 from itertools import pairwise
 from numbers import Real
 from typing import TYPE_CHECKING
@@ -1701,14 +1700,9 @@ def delaunay_graph(
     if len(builder.coords) < 3:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
-    tri = Delaunay(builder.coords)
-    edges = {
-        (builder.node_ids[i], builder.node_ids[j])
-        for simplex in tri.simplices
-        for i, j in combinations(simplex, 2)
-    }
-
-    builder.add_edges(edges)
+    builder.add_edges(
+        [(builder.node_ids[i], builder.node_ids[j]) for i, j in _delaunay_pairs(builder.coords)]
+    )
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
 
@@ -1804,17 +1798,10 @@ def gabriel_graph(
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
     # Candidate edges
-    if n_points == 2:
-        delaunay_edges = {(0, 1)}
-    else:
-        delaunay_edges = {
-            tuple(sorted((i, j)))
-            for simplex in Delaunay(builder.coords).simplices
-            for i, j in combinations(simplex, 2)
-        }
+    delaunay_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
 
     # Gabriel filtering
-    kept_edges = set()
+    kept_edges = []
     coords = builder.coords
     tree = cKDTree(coords)
 
@@ -1822,10 +1809,32 @@ def gabriel_graph(
         candidates = _nearby_edge_points(tree, coords, i, j)
         dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
         if not np.any(dots < 0.0):
-            kept_edges.add((builder.node_ids[i], builder.node_ids[j]))
+            kept_edges.append((builder.node_ids[i], builder.node_ids[j]))
 
     builder.add_edges(kept_edges)
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
+
+
+def _delaunay_pairs(coords: npt.NDArray[np.floating]) -> list[tuple[int, int]]:
+    """
+    Return the edges of a Delaunay triangulation as sorted position pairs.
+
+    The order depends only on the point positions, so results are the same in
+    every run whatever the type of the node IDs.
+
+    Parameters
+    ----------
+    coords : numpy.ndarray
+        Coordinates of at least three points.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        Unique ``(i, j)`` pairs with ``i < j``, in ascending order.
+    """
+    corners = Delaunay(coords).simplices[:, [[0, 1], [0, 2], [1, 2]]]
+    pairs = np.unique(np.sort(corners.reshape(-1, 2), axis=1), axis=0)
+    return [(int(i), int(j)) for i, j in pairs]
 
 
 def _nearby_edge_points(
@@ -1952,16 +1961,9 @@ def relative_neighborhood_graph(
     if n_points < 2:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
-    if n_points == 2:
-        cand_edges = {(0, 1)}
-    else:
-        cand_edges = {
-            tuple(sorted((i, j)))
-            for simplex in Delaunay(builder.coords).simplices
-            for i, j in combinations(simplex, 2)
-        }
+    cand_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
 
-    kept_edges = set()
+    kept_edges = []
     coords = builder.coords
     tree = cKDTree(coords)
 
@@ -1976,7 +1978,7 @@ def relative_neighborhood_graph(
         dj2 = np.sum((candidates - coords[j]) ** 2, axis=1) < threshold
         closer_both = np.where(di2 & dj2)[0]
         if len(closer_both) == 0:
-            kept_edges.add((builder.node_ids[i], builder.node_ids[j]))
+            kept_edges.append((builder.node_ids[i], builder.node_ids[j]))
 
     builder.add_edges(kept_edges)
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -2090,24 +2092,21 @@ def euclidean_minimum_spanning_tree(
 
     # Candidate edges
     if metric.name == "euclidean" and n_points >= 3:
-        tri = Delaunay(builder.coords)
-        cand_edges = {
-            tuple(sorted((i, j))) for simplex in tri.simplices for i, j in combinations(simplex, 2)
-        }
+        cand_edges = _delaunay_pairs(builder.coords)
     else:
-        cand_edges = {(i, j) for i in range(n_points) for j in range(i + 1, n_points)}
+        cand_edges = [(i, j) for i in range(n_points) for j in range(i + 1, n_points)]
 
-    # Convert to node IDs
-    named_edges = {(builder.node_ids[i], builder.node_ids[j]) for i, j in cand_edges}
-
-    # Preserve the legacy set iteration and NetworkX adjacency order for ties,
-    # but store only scalar candidates, without a complete attributed graph.
+    # Convert to node IDs, keeping the positional order: it decides between edges of
+    # equal weight, so the tree must not depend on how the IDs are hashed.
+    named_edges = list(
+        dict.fromkeys((builder.node_ids[i], builder.node_ids[j]) for i, j in cand_edges)
+    )
     del cand_edges
     _add_minimum_spanning_edges(builder, named_edges)
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
 
-def _add_minimum_spanning_edges(builder: GraphBuilder, candidates: set[EdgePair]) -> None:
+def _add_minimum_spanning_edges(builder: GraphBuilder, edges: list[EdgePair]) -> None:
     """
     Select the minimum spanning tree before constructing geometry.
 
@@ -2117,19 +2116,17 @@ def _add_minimum_spanning_edges(builder: GraphBuilder, candidates: set[EdgePair]
     ----------
     builder : GraphBuilder
         Prepared nodes and metric.
-    candidates : set[tuple]
-        Candidate edges in legacy insertion order; consumed by this helper.
+    edges : list[tuple]
+        Unique candidate edges; their order decides between equal weights.
     """
     assert builder.node_ids is not None
     assert builder.coords is not None
     if not builder.gdf.index.is_unique or not np.isfinite(builder.coords).all():
         # Duplicate IDs collapse candidate orientations in NetworkX. Preserve
         # that behaviour and its non-finite weight validation on unusual inputs.
-        builder.add_edges(candidates)
+        builder.add_edges(edges)
         builder.G = nx.minimum_spanning_tree(builder.G, weight="weight", algorithm="kruskal")
         return
-    edges = list(candidates)
-    candidates.clear()
     index = {node: i for i, node in enumerate(builder.node_ids)}
     sources = np.asarray([index[u] for u, _v in edges])
     targets = np.asarray([index[v] for _u, v in edges])
@@ -3826,8 +3823,15 @@ def _generate_contiguity_edges(
     list[EdgePair]
         Unique undirected edge tuples implied by the weights object.
     """
+    # libpysal lists neighbours in set order, which depends on how the ids are hashed.
+    # Follow the input order instead, so that results are the same in every run.
+    position = {polygon_id: i for i, polygon_id in enumerate(weights.id_order)}
     return list(
-        {tuple(sorted((src, nbr))) for src, nbrs in weights.neighbors.items() for nbr in nbrs}
+        dict.fromkeys(
+            tuple(sorted((src, nbr)))
+            for src in weights.id_order
+            for nbr in sorted(weights.neighbors[src], key=position.__getitem__)
+        )
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from fractions import Fraction
 from itertools import pairwise
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import cast
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ from shapely import get_coordinates
 from shapely.geometry import LineString
 from shapely.geometry import Point
 from shapely.geometry import Polygon
+from shapely.geometry import box
 
 from city2graph.proximity import SparseNetwork
 from city2graph.proximity import bridge_nodes
@@ -650,7 +652,7 @@ class TestEuclideanMinimumSpanningTree:
 
     @pytest.mark.parametrize("duplicate_ids", [False, True])
     def test_manhattan_mst_preserves_equal_weight_edge_order(self, duplicate_ids: bool) -> None:
-        """Delayed geometry construction preserves legacy Kruskal tie selection."""
+        """Ties are selected as by Kruskal in NetworkX over candidates in input order."""
         points = gpd.GeoDataFrame(
             geometry=[Point(x, y) for x in range(3) for y in range(3)],
             index=[f"node-{i}" for i in range(9)],
@@ -659,8 +661,11 @@ class TestEuclideanMinimumSpanningTree:
         if duplicate_ids:
             points.index = [*points.index[:-1], points.index[0]]
         point_lookup = dict(zip(points.index, points.geometry, strict=True))
-        candidates = {(i, j) for i in range(len(points)) for j in range(i + 1, len(points))}
-        named = {(points.index[i], points.index[j]) for i, j in candidates}
+        named = dict.fromkeys(
+            (points.index[i], points.index[j])
+            for i in range(len(points))
+            for j in range(i + 1, len(points))
+        )
         reference = nx.Graph(crs=points.crs)
         reference.add_nodes_from(points.index)
         for u, v in named:
@@ -688,6 +693,61 @@ class TestEuclideanMinimumSpanningTree:
         graph = euclidean_minimum_spanning_tree(small_points, as_nx=True)
         assert set(graph) == set(small_points.index)
         assert nx.is_tree(graph)
+
+
+@pytest.mark.parametrize("labels", ["n{}", "node-{}", "{}x", "id_{}", "p{}q", "z{}"])
+class TestEdgeOrderWithStringIds:
+    """Edges must follow the input positions, because string hashes differ between runs."""
+
+    @pytest.mark.parametrize(
+        "generator",
+        [
+            delaunay_graph,
+            gabriel_graph,
+            relative_neighborhood_graph,
+            euclidean_minimum_spanning_tree,
+        ],
+    )
+    def test_point_graphs(self, generator: Callable[..., Any], labels: str) -> None:
+        """Tied distances on a grid must give the edges of the integer ids, in the same order."""
+        points = gpd.GeoDataFrame(
+            geometry=[Point(x, y) for x in range(5) for y in range(5)], crs=27700
+        )
+        renamed = points.set_axis([labels.format(i) for i in points.index])
+
+        _, expected = generator(points)
+        _, result = generator(renamed)
+
+        assert list(result.index) == [
+            (labels.format(u), labels.format(v)) for u, v in expected.index
+        ]
+        assert result.geometry.tolist() == expected.geometry.tolist()
+
+    def test_spanning_tree_selects_the_same_edge_among_ties(self, labels: str) -> None:
+        """The first of two equally distant neighbours must be connected."""
+        first, second, third = (labels.format(i) for i in range(3))
+        points = gpd.GeoDataFrame(
+            geometry=[Point(0, 0), Point(10, 1), Point(10, -1)],
+            index=[first, second, third],
+            crs=27700,
+        )
+        _, edges = euclidean_minimum_spanning_tree(points)
+        assert list(edges.index) == [(first, second), (second, third)]
+
+    @pytest.mark.parametrize("contiguity", ["queen", "rook"])
+    def test_contiguity_graph(self, contiguity: str, labels: str) -> None:
+        """Neighbours must be listed in the order of the polygons."""
+        polygons = gpd.GeoDataFrame(
+            geometry=[box(x, y, x + 1, y + 1) for x in range(3) for y in range(3)], crs=27700
+        )
+        polygons.index = [labels.format(i) for i in polygons.index]
+        position = {polygon_id: i for i, polygon_id in enumerate(polygons.index)}
+
+        _, edges = contiguity_graph(polygons, contiguity=contiguity)
+
+        pairs = [(position[u], position[v]) for u, v in edges.index]
+        assert pairs == sorted(pairs)
+        assert len(pairs) == {"queen": 20, "rook": 12}[contiguity]
 
 
 class TestWaxmanGraph:
