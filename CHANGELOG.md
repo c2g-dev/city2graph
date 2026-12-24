@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation
 

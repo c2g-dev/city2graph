@@ -57,7 +57,6 @@ def add_metapaths(
     trace_path: bool = False,
     multigraph: bool = False,
     as_nx: bool = False,
-    **_: object,
 ) -> (
     nx.Graph
     | nx.MultiGraph
@@ -104,8 +103,6 @@ def add_metapaths(
         When returning NetworkX data, build a ``networkx.MultiGraph`` if ``True``.
     as_nx : bool, optional
         Return the result as a NetworkX graph when ``True``.
-    **_ : object
-        Ignored placeholder for future keyword extensions.
 
     Returns
     -------

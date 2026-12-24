@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import Mock
 
 import geopandas as gpd
@@ -937,6 +938,18 @@ class TestAddMetapaths:
         )
         custom_key = ("building", "custom_path", "road")
         assert custom_key in edges_out
+
+    def test_add_metapaths_rejects_unknown_keywords(
+        self,
+        sample_hetero_nodes_dict: dict[str, gpd.GeoDataFrame],
+        sample_hetero_edges_dict: dict[tuple[str, str, str], gpd.GeoDataFrame],
+    ) -> None:
+        """A misspelt option must not be ignored."""
+        misspelt: dict[str, Any] = {"edge_atr": "travel_time"}
+        with pytest.raises(TypeError, match="edge_atr"):
+            add_metapaths(
+                (sample_hetero_nodes_dict, sample_hetero_edges_dict), sequence=METAPATH, **misspelt
+            )
 
     def test_add_metapaths_trace_path_logging(
         self,
