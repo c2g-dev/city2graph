@@ -141,6 +141,7 @@ def create_tessellation(
         geometry,
         shrink,
         segment,
+        **typing.cast("dict[str, Any]", kwargs),
     )
 
 
@@ -991,6 +992,7 @@ def _create_morphological_tessellation(
     geometry: gpd.GeoDataFrame | gpd.GeoSeries,
     shrink: float,
     segment: float,
+    **kwargs: object,
 ) -> gpd.GeoDataFrame:
     """
     Create morphological tessellation.
@@ -1006,6 +1008,9 @@ def _create_morphological_tessellation(
         The distance to shrink the geometry.
     segment : float
         The segment length for discretizing the geometry.
+    **kwargs : object
+        Additional arguments for momepy, such as ``grid_size``. ``clip`` replaces
+        the default clipping to the bounding box.
 
     Returns
     -------
@@ -1014,9 +1019,9 @@ def _create_morphological_tessellation(
     """
     tessellation = momepy.morphological_tessellation(
         geometry=geometry,
-        clip="bounding_box",
         shrink=shrink,
         segment=segment,
+        **{"clip": "bounding_box", **typing.cast("dict[str, Any]", kwargs)},
     )
 
     tessellation["tess_id"] = tessellation.index
