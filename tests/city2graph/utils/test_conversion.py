@@ -487,6 +487,74 @@ class TestNxToGdf:
         for edge_type, original in sample_hetero_edges_dict.items():
             assert_geodataframe_equal(edges_dict_converted[edge_type][original.columns], original)
 
+    @pytest.mark.parametrize("directed", [False, True])
+    @pytest.mark.parametrize(
+        ("walk", "bus", "rail"),
+        [
+            ([(0, 1), (1, 2)], [(0, 1), (1, 2)], [(0, 1)]),
+            ([(0, 1), (1, 2)], [(1, 0), (2, 1)], [(2, 1), (0, 1)]),
+            ([(0, 1, 0), (0, 1, 1)], [(0, 1, 0), (0, 1, 1), (0, 1, 2)], [(0, 1, 3), (0, 1, 0)]),
+            ([(0, 1, "a")], [(0, 1, "a"), (0, 1, "b")], [(0, 1, 0), (0, 1, "a")]),
+        ],
+        ids=["pairs", "reversed", "integer-keys", "text-keys"],
+    )
+    def test_multigraph_keeps_parallel_edges_of_every_type(
+        self,
+        walk: list[tuple[Any, ...]],
+        bus: list[tuple[Any, ...]],
+        rail: list[tuple[Any, ...]],
+        directed: bool,
+        sample_crs: str,
+    ) -> None:
+        """Edges of different types between the same nodes do not replace each other."""
+        points = [Point(0, 0), Point(1, 0), Point(2, 0)]
+        nodes = {"stop": gpd.GeoDataFrame(geometry=points, crs=sample_crs)}
+        edges = {
+            ("stop", mode, "stop"): gpd.GeoDataFrame(
+                {"cost": [10.0 * position + row for row in range(len(index))]},
+                geometry=[LineString([points[ids[0]], points[ids[1]]]) for ids in index],
+                index=pd.MultiIndex.from_tuples(index),
+                crs=sample_crs,
+            )
+            for position, (mode, index) in enumerate(
+                [("walk", walk), ("bus", bus), ("rail", rail)], start=1
+            )
+        }
+
+        graph = gdf_to_nx(nodes, edges, multigraph=True, directed=directed)
+        _, restored = nx_to_gdf(graph)
+
+        assert graph.number_of_edges() == len(walk) + len(bus) + len(rail)
+        assert isinstance(restored, dict)
+        for edge_type, original in edges.items():
+            assert_geodataframe_equal(
+                restored[edge_type][original.columns].sort_values("cost"),
+                original,
+                check_index_type=False,
+            )
+
+    def test_multigraph_replaces_only_the_keys_in_use(self, sample_crs: str) -> None:
+        """Keys change only where another type uses them, once for both directions."""
+        nodes = {"stop": gpd.GeoDataFrame(geometry=[Point(0, 0), Point(1, 0)], crs=sample_crs)}
+        line = LineString([(0, 0), (1, 0)])
+        rows = {"rail": [(0, 1, 5)], "walk": [(0, 1, 5), (1, 0, 5), (0, 1, 3)]}
+        edges = {
+            ("stop", mode, "stop"): gpd.GeoDataFrame(
+                geometry=[line] * len(index),
+                index=pd.MultiIndex.from_tuples(index),
+                crs=sample_crs,
+            )
+            for mode, index in rows.items()
+        }
+
+        graph = gdf_to_nx(nodes, edges, multigraph=True)
+
+        assert isinstance(graph, nx.MultiGraph)
+        modes = {key: attrs["edge_type"][1] for *_, key, attrs in graph.edges(keys=True, data=True)}
+        assert modes.pop(5) == "rail"
+        assert modes.pop(3) == "walk"
+        assert list(modes.values()) == ["walk"]
+
     @pytest.mark.parametrize("hetero", [False, True])
     @pytest.mark.parametrize("tz", [None, "Asia/Tokyo"])
     def test_datetime_node_ids_keep_their_edges(
