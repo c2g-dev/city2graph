@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Documentation
 - Added the official City2Graph Agent Skill (`skills/city2graph/`) with one reference per module, an installation guide, and publication of the raw skill files and a ZIP bundle with the documentation site.
 - Added an HTML full-text page of the City2Graph article with figures, tables, equations and references, linked from the paper page, `llms.txt` and the paper sitemap.
+- Made the documentation site lighter and steadier: the home page opens with a WebP image of 263 KB, down from a PNG of 1.8 MB, and text no longer moves as badges and fonts load. Inter, Outfit and Fira Code are served from the site instead of Google Fonts, limited to the characters and weights in use.
+- The dark theme now uses the same text and code fonts as the light theme instead of system fonts, and equations are sized to match the text around them.
 
 
 ## 1.2.0 (2026-11-29)
