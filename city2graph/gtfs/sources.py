@@ -1543,7 +1543,95 @@ def _osm_input(
     return base, issues
 
 
-def _load_osm_transport(  # noqa: PLR0913, PLR0915 - source selection and shared generation options
+def _select_osm_relations(
+    elements: dict[tuple[str, int], dict[str, Any]],
+    source_ids: set[str],
+    services: pd.DataFrame | None,
+    data: Mapping[str, pd.DataFrame] | None,
+    *,
+    modes: list[str],
+    relation_ids: list[int] | None,
+    route_name: str | None,
+    route_ref: str | None,
+    requested: list[str] | None,
+) -> tuple[list[dict[str, Any]], pd.DataFrame | None]:
+    """
+    Select route relations and the service overrides that belong to them.
+
+    Unknown identifiers and ambiguous route names are errors, not empty selections.
+
+    Parameters
+    ----------
+    elements : dict[tuple[str, int], dict[str, Any]]
+        Retrieved OSM elements indexed by type and identifier.
+    source_ids : set[str]
+        Pattern IDs of all retrieved route relations, including other modes.
+    services : pd.DataFrame | None
+        Partial service overrides for source or supplemental patterns.
+    data : Mapping[str, pd.DataFrame] | None
+        Supplemental input, which can define additional patterns.
+    modes : list[str]
+        Normalised OSM route tags.
+    relation_ids : list[int] | None
+        Explicit OSM relation IDs.
+    route_name : str | None
+        Optional exact route name.
+    route_ref : str | None
+        Optional exact route reference.
+    requested : list[str] | None
+        Explicit pattern selection.
+
+    Returns
+    -------
+    tuple[list[dict[str, Any]], pd.DataFrame | None]
+        Selected relations and service overrides.
+    """
+    relations = [
+        item
+        for item in elements.values()
+        if item["type"] == "relation"
+        and item.get("tags", {}).get("type") == "route"
+        and item.get("tags", {}).get("route") in modes
+        and (relation_ids is None or item["id"] in relation_ids)
+        and (not route_name or item.get("tags", {}).get("name") == route_name)
+        and (not route_ref or item.get("tags", {}).get("ref") == route_ref)
+    ]
+    if not relations:
+        msg = f"No matching OSM public transport relations for modes {modes}"
+        raise ValueError(msg)
+    # Validate known service IDs before filtering explicit source selections.
+    supplied_ids = (
+        set(data["patterns"]["pattern_id"].astype(str))
+        if data is not None and "patterns" in data
+        else set()
+    )
+    known_ids = source_ids | supplied_ids
+    user_ids = supplied_ids - source_ids
+    if requested is not None:
+        if unknown := set(requested) - known_ids:
+            msg = f"pattern_ids: unknown IDs {sorted(unknown)}"
+            raise ValueError(msg)
+        # Additional user patterns may reuse source stops; keep their backing
+        # source data until the final selection after supplementation.
+        if not set(requested) & user_ids:
+            relations = [item for item in relations if f"osm:relation:{item['id']}" in requested]
+        if not relations:
+            msg = "No matching OSM patterns after mode and pattern selection"
+            raise ValueError(msg)
+    services = _filter_source_services(
+        services, known_ids, {f"osm:relation:{item['id']}" for item in relations} | user_ids
+    )
+    candidates = {
+        tuple(item.get("tags", {}).get(field) for field in ("ref", "operator", "network"))
+        for item in relations
+    }
+    if route_name and relation_ids is None and len(candidates) > 1:
+        msg = f"Ambiguous route_name; candidate relation_ids: {[item['id'] for item in relations]}"
+        raise ValueError(msg)
+    return relations, services
+
+
+def _load_osm_transport(  # noqa: PLR0913 - source selection and shared generation options
     io: _SourceIO,
     services: pd.DataFrame | None = None,
     *,
@@ -1617,7 +1705,8 @@ def _load_osm_transport(  # noqa: PLR0913, PLR0915 - source selection and shared
         services, {**gtfs_options, "agency": agency, "data": data, "pattern_ids": pattern_ids}
     )
     selected_modes = _transport_modes(modes)
-    data = _osm_supplement(cast("Mapping[str, pd.DataFrame] | None", data), set(), set())
+    requested = _selection(pattern_ids, "pattern_ids")
+    supplement = _osm_supplement(cast("Mapping[str, pd.DataFrame] | None", data), set(), set())
     if stop_level not in {"station", "platform"}:
         msg = "stop_level must be station or platform"
         raise ValueError(msg)
@@ -1632,93 +1721,40 @@ def _load_osm_transport(  # noqa: PLR0913, PLR0915 - source selection and shared
     )
     payload = _request_osm(query, endpoint, timeout)
     elements = {(item["type"], item["id"]): item for item in payload["elements"]}
-    relations = [
-        item
-        for item in elements.values()
-        if item["type"] == "relation"
-        and item.get("tags", {}).get("type") == "route"
-        and item.get("tags", {}).get("route") in selected_modes
-        and (relation_ids is None or item["id"] in relation_ids)
-    ]
     masters = [
         item
         for item in elements.values()
         if item["type"] == "relation" and item.get("tags", {}).get("type") == "route_master"
     ]
-    if route_name:
-        relations = [item for item in relations if item.get("tags", {}).get("name") == route_name]
-    if route_ref:
-        relations = [item for item in relations if item.get("tags", {}).get("ref") == route_ref]
-    if not relations:
-        msg = f"No matching OSM public transport relations for modes {selected_modes}"
-        raise ValueError(msg)
-    # Validate known service IDs before filtering explicit source selections.
-    known_ids = {
+    source_ids = {
         f"osm:relation:{item['id']}"
         for item in payload["elements"]
         if item["type"] == "relation" and item.get("tags", {}).get("type") == "route"
     }
-    supplied_ids = (
-        set(data["patterns"]["pattern_id"].astype(str))
-        if data is not None and "patterns" in data
-        else set()
-    )
-    source_ids = known_ids.copy()
-    known_ids |= supplied_ids
-    requested = _selection(pattern_ids, "pattern_ids")
-    if requested is not None:
-        if unknown := set(requested) - known_ids:
-            msg = f"pattern_ids: unknown IDs {sorted(unknown)}"
-            raise ValueError(msg)
-        # Additional user patterns may reuse source stops; keep their backing
-        # source data until the final selection after supplementation.
-        needs_source_stops = bool(set(requested) & (supplied_ids - source_ids))
-        relations = [
-            item
-            for item in relations
-            if f"osm:relation:{item['id']}" in requested or needs_source_stops
-        ]
-        if not relations and not (set(requested) & (supplied_ids - source_ids)):
-            msg = "No matching OSM patterns after mode and pattern selection"
-            raise ValueError(msg)
-    services = _filter_source_services(
-        services,
-        known_ids,
-        {f"osm:relation:{item['id']}" for item in relations} | (supplied_ids - source_ids),
-    )
-    data = _osm_supplement(
-        cast("Mapping[str, pd.DataFrame] | None", data),
+    relations, services = _select_osm_relations(
+        elements,
         source_ids,
-        {f"osm:relation:{item['id']}" for item in relations},
+        services,
+        supplement,
+        modes=selected_modes,
+        relation_ids=relation_ids,
+        route_name=route_name,
+        route_ref=route_ref,
+        requested=requested,
     )
-    candidates = {
-        (
-            item.get("tags", {}).get("ref"),
-            item.get("tags", {}).get("operator"),
-            item.get("tags", {}).get("network"),
-        )
-        for item in relations
-    }
-    if route_name and relation_ids is None and len(candidates) > 1:
-        msg = f"Ambiguous route_name; candidate relation_ids: {[item['id'] for item in relations]}"
-        raise ValueError(msg)
-    area_query = ""
-    area_payload: dict[str, Any] = {}
-    if stop_level == "station":
-        area_query = _station_area_query(relations, timeout)
-        if area_query:
-            area_payload = _request_osm(area_query, endpoint, timeout)
-            elements.update(
-                {
-                    (item["type"], item["id"]): item
-                    for item in area_payload["elements"]
-                    if item.get("tags", {}).get("public_transport") == "stop_area"
-                }
-            )
+    area_query = _station_area_query(relations, timeout) if stop_level == "station" else ""
+    area_payload = _request_osm(area_query, endpoint, timeout) if area_query else {"elements": []}
+    elements.update(
+        {
+            (item["type"], item["id"]): item
+            for item in area_payload["elements"]
+            if item.get("tags", {}).get("public_transport") == "stop_area"
+        }
+    )
     base, issues = _osm_input(
         relations,
         elements,
-        data,
+        supplement,
         overwrite_source=overwrite_source,
         polygon=polygon,
         relation_ids=relation_ids,
@@ -1727,11 +1763,7 @@ def _load_osm_transport(  # noqa: PLR0913, PLR0915 - source selection and shared
     )
     prepared = _complete_input(
         base,
-        _osm_supplement(
-            cast("Mapping[str, pd.DataFrame] | None", data),
-            source_ids,
-            set(base["patterns"]["pattern_id"].astype(str)),
-        ),
+        _osm_supplement(supplement, source_ids, set(base["patterns"]["pattern_id"].astype(str))),
         overwrite_source=overwrite_source,
         source="OpenStreetMap",
         metadata={
@@ -1773,7 +1805,7 @@ def _load_osm_transport(  # noqa: PLR0913, PLR0915 - source selection and shared
     )
     issues = {identifier: reason for identifier, reason in issues.items() if identifier in chosen}
     prepared, services, usable = _finish_osm_selection(
-        prepared, services, cast("Mapping[str, pd.DataFrame] | None", data), issues, on_invalid
+        prepared, services, supplement, issues, on_invalid
     )
     records = prepared["metadata"]
     labels = (
