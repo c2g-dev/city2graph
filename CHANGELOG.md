@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Fixed geometry columns in `gdf_to_nx()` and `nx_to_gdf()`: `keep_geom=False` no longer fails when the active geometry column is not named `geometry`, heterogeneous graphs restore secondary geometry columns as geometries, and each secondary column keeps its own CRS instead of being relabelled with that of the active column.
 
 ### Documentation
 
