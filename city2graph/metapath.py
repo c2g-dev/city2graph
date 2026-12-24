@@ -231,6 +231,7 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
     -------
     nx.Graph or nx.MultiGraph or tuple
         The graph with added metapaths. Format depends on `as_nx` parameter.
+        The input graph is not modified.
     """
     if weight is None:
         msg = "weight must be provided"
@@ -253,7 +254,7 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
         new_relation_name, endpoint_type, min_threshold, threshold
     )
     if params is None:
-        return _return_original_graph(graph)
+        return _return_original_graph(graph, as_nx, directed, multigraph)
 
     endpoint_type, target_edge_type_tuple = params
 
@@ -269,11 +270,11 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
     ) = _prepare_sparse_graph_data(graph, endpoint_type, edge_types, weight)
 
     if not data:
-        return _return_original_graph(graph)
+        return _return_original_graph(graph, as_nx, directed, multigraph)
 
     if not endpoint_indices:
         logger.warning("No nodes of type '%s' found.", endpoint_type)
-        return _return_original_graph(graph)
+        return _return_original_graph(graph, as_nx, directed, multigraph)
 
     # Build sparse matrix
     costs = pd.DataFrame({"source": row_indices, "target": col_indices, "cost": data})
@@ -1504,6 +1505,9 @@ def _return_original_graph(
         | nx.Graph
         | nx.MultiGraph
     ),
+    as_nx: bool,
+    directed: bool,
+    multigraph: bool,
 ) -> (
     nx.Graph
     | nx.MultiGraph
@@ -1513,23 +1517,33 @@ def _return_original_graph(
     ]
 ):
     """
-    Return the original graph as-is.
+    Return the input graph without new edges, in the requested format.
 
-    This function is only called when as_nx=False, so it just returns
-    the graph without any conversion.
+    The graph is returned as-is when it already has the requested format, and is
+    converted otherwise.
 
     Parameters
     ----------
     graph : tuple or networkx.Graph or networkx.MultiGraph
         Input graph in either GeoDataFrame tuple or NetworkX format.
+    as_nx : bool
+        Whether to return NetworkX format.
+    directed : bool
+        Whether a converted NetworkX graph is directed.
+    multigraph : bool
+        Whether a converted NetworkX graph is a MultiGraph.
 
     Returns
     -------
     nx.Graph or nx.MultiGraph or tuple
-        The original graph unchanged.
+        The input graph in the requested format.
     """
-    # This function is only called with as_nx=False, so just return the graph as-is
-    return graph
+    if isinstance(graph, tuple):
+        if not as_nx:
+            return graph
+        nodes_dict, edges_dict = graph
+        return gdf_to_nx(nodes_dict, edges_dict, directed=directed, multigraph=multigraph)
+    return graph if as_nx else nx_to_gdf(graph)
 
 
 def _prepare_sparse_graph_data(
@@ -1944,8 +1958,10 @@ def _add_edges_to_nx_graph(
     ]
     nx_graph.add_edges_from(edges_to_add)
 
-    if "edge_types" in nx_graph.graph and target_edge_type not in nx_graph.graph["edge_types"]:
-        nx_graph.graph["edge_types"].append(target_edge_type)
+    # Rebind the list: a copied graph still shares it with the original.
+    edge_types = nx_graph.graph.get("edge_types")
+    if edge_types is not None and target_edge_type not in edge_types:
+        nx_graph.graph["edge_types"] = [*edge_types, target_edge_type]
 
     return nx_graph
 
@@ -1976,6 +1992,11 @@ def _create_edge_gdf_from_data(
         GeoDataFrame containing the new edges.
     """
     edges_df = pd.DataFrame(new_edges_data)
+
+    # NetworkX graphs use internal node ids, whereas the GeoDataFrames are indexed by
+    # the original ids.
+    edges_df["u"] = [edge["_original_edge_index"][0] for edge in new_edges_data]
+    edges_df["v"] = [edge["_original_edge_index"][1] for edge in new_edges_data]
 
     u_geoms = endpoint_gdf.loc[edges_df["u"]].geometry.to_numpy()
     v_geoms = endpoint_gdf.loc[edges_df["v"]].geometry.to_numpy()
@@ -2054,7 +2075,7 @@ def _construct_metapath_result(
                 nodes_dict_in, edges_dict_in, directed=directed, multigraph=multigraph
             )
         else:
-            nx_graph = graph
+            nx_graph = graph.copy()
 
         # Add edges to NetworkX graph
         return _add_edges_to_nx_graph(nx_graph, new_edges_data, target_edge_type, weight)
@@ -2063,7 +2084,7 @@ def _construct_metapath_result(
     if isinstance(graph, tuple):
         nodes_dict, edges_dict = graph
     else:
-        nodes_dict, edges_dict = nx_to_gdf(graph)  # pragma: no cover
+        nodes_dict, edges_dict = nx_to_gdf(graph)
 
     if not new_edges_data:
         return nodes_dict, edges_dict
@@ -2071,6 +2092,4 @@ def _construct_metapath_result(
     # Create GeoDataFrame for new edges
     endpoint_gdf = nodes_dict[endpoint_type]
     new_gdf = _create_edge_gdf_from_data(new_edges_data, endpoint_gdf, weight)
-    edges_dict[target_edge_type] = new_gdf
-
-    return nodes_dict, edges_dict
+    return nodes_dict, {**edges_dict, target_edge_type: new_gdf}
