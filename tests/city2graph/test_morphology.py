@@ -1091,6 +1091,37 @@ class TestMorphologicalGraph:
             ("place", "faced_to", "movement"),
         }
 
+    @pytest.mark.parametrize(("clipping_buffer", "enclosed"), [(55.0, False), (65.0, True)])
+    def test_barrier_only_segments_are_clipped_to_the_buffered_distance(
+        self, sample_crs: str, clipping_buffer: float, enclosed: bool
+    ) -> None:
+        """Barrier-only segments beyond the distance plus the buffer enclose nothing."""
+        # A street closed by railways on three sides; the far side is 100 m away.
+        segments = gpd.GeoDataFrame(
+            {"is_barrier_only": [False, True, True, True]},
+            geometry=[
+                LineString([(0, 0), (100, 0)]),
+                LineString([(0, 0), (0, 100)]),
+                LineString([(100, 0), (100, 100)]),
+                LineString([(0, 100), (100, 100)]),
+            ],
+            crs=sample_crs,
+        )
+
+        nodes, _ = morphological_graph(
+            gpd.GeoDataFrame(geometry=[box(40, 10, 60, 30)], crs=sample_crs),
+            segments,
+            center_point=gpd.GeoSeries([Point(50, 0)], crs=sample_crs),
+            distance=40.0,
+            clipping_buffer=clipping_buffer,
+            extent_buffer=55.0,
+            non_movement_barrier_col="is_barrier_only",
+        )
+
+        # The cell fills the block only when the far side closes it.
+        cell = nodes["place"]["tessellation_geometry"].iloc[0]
+        assert cell.equals(box(0, 0, 100, 100)) is enclosed
+
     def test_non_movement_barrier_col_missing_treats_all_as_movement(self, sample_crs: str) -> None:
         """When the flag column is absent every segment stays a movement node."""
         buildings = gpd.GeoDataFrame(
