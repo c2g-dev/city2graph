@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
+- `import city2graph` is faster: PyTorch, PyTorch Geometric, `libpysal` and `momepy` are now imported when a function that needs them is first used. The public functions, `TORCH_AVAILABLE` and the errors raised without PyTorch are unchanged. The first call to such a function includes the import time.
 - Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
 
 ### Deprecated

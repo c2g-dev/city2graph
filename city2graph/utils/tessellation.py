@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 from typing import Any
 
 import geopandas as gpd
-import momepy
 import numpy as np
 import pandas as pd
 import shapely
@@ -661,6 +660,8 @@ def _run_enclosed_tessellation(
     geopandas.GeoDataFrame
         The enclosed tessellation.
     """
+    import momepy  # noqa: PLC0415 - slow to import and needed only for tessellation
+
     options = {**kwargs, **extra_kwargs}
     tess_geometry = _jitter_geometry(geometry) if options.pop("_jitter", False) else geometry
     return momepy.enclosed_tessellation(
@@ -720,6 +721,8 @@ def _create_enclosed_tessellation(
     geopandas.GeoDataFrame
         The enclosed tessellation.
     """
+    import momepy  # noqa: PLC0415 - slow to import and needed only for tessellation
+
     derived_limit = limit is None
     if derived_limit:
         limit = _compute_enclosure_limit(geometry, primary_barriers)
@@ -1017,6 +1020,8 @@ def _create_morphological_tessellation(
     geopandas.GeoDataFrame
         The morphological tessellation.
     """
+    import momepy  # noqa: PLC0415 - slow to import and needed only for tessellation
+
     tessellation = momepy.morphological_tessellation(
         geometry=geometry,
         shrink=shrink,

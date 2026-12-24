@@ -234,8 +234,7 @@ class TestCreateTessellation:
         )
 
         # Mock momepy.enclosed_tessellation to raise ValueError with "No objects to concatenate"
-        # Since utils imports momepy, we patch city2graph.utils.tessellation.momepy.enclosed_tessellation
-        with mock.patch("city2graph.utils.tessellation.momepy.enclosed_tessellation") as mock_tess:
+        with mock.patch("momepy.enclosed_tessellation") as mock_tess:
             mock_tess.side_effect = ValueError("No objects to concatenate")
 
             # Should handle the error and return empty tessellation
@@ -1079,9 +1078,7 @@ class TestCreateTessellation:
             error = ValueError(msg)
             raise error
 
-        monkeypatch.setattr(
-            "city2graph.utils.tessellation.momepy.enclosed_tessellation", raise_boom
-        )
+        monkeypatch.setattr("momepy.enclosed_tessellation", raise_boom)
 
         with pytest.raises(ValueError, match="boom"):
             utils.create_tessellation(sample_buildings_gdf, primary_barriers=sample_segments_gdf)
