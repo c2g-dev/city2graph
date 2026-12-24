@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `add_metapaths_by_weight()` for GeoDataFrame input with `as_nx=True`: new edges were attached to the original node ids instead of the nodes of the returned graph, so they joined the wrong nodes, or empty ones that did not exist before.
 - `add_metapaths_by_weight()` now raises a `ValueError` for negative weights on the traversed edges, which could make the call run forever. It also ignores a missing weight when a parallel edge of a NetworkX graph has a known one, whatever their order, and returns the costs when the weight column is named `u` or `v`.
 - Fixed geometry columns in `gdf_to_nx()` and `nx_to_gdf()`: `keep_geom=False` no longer fails when the active geometry column is not named `geometry`, heterogeneous graphs restore secondary geometry columns as geometries, and each secondary column keeps its own CRS instead of being relabelled with that of the active column.
+- Fixed `gdf_to_nx()` for heterogeneous graphs whose node ids are dates with a time zone: all of their edges were left out.
 - `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation

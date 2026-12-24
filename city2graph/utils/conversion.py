@@ -639,10 +639,10 @@ class NxConverter(BaseGraphConverter):
         # Map edge indices to node IDs
         src_indices = edges_gdf.index.get_level_values(0)
         dst_indices = edges_gdf.index.get_level_values(1)
-        u_nodes = pd.Series(src_indices.values, index=edges_gdf.index).map(
+        u_nodes = pd.Series(src_indices, index=edges_gdf.index).map(
             node_lookups.get(src_type, {}),
         )
-        v_nodes = pd.Series(dst_indices.values, index=edges_gdf.index).map(
+        v_nodes = pd.Series(dst_indices, index=edges_gdf.index).map(
             node_lookups.get(dst_type, {}),
         )
 
