@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import Mock
 
 import geopandas as gpd
@@ -1304,6 +1305,102 @@ class TestAddMetapathsByWeight:
         relation = ("building", "connected_within_0.0_15.0", "building")
         assert nodes_out is nodes_dict
         assert relation in edges_out
+
+    @pytest.mark.parametrize("multigraph", [False, True])
+    @pytest.mark.parametrize("ids", [[2, 0, 1], ["x", "y", "z"]])
+    def test_add_metapaths_by_weight_gdf_output_matches_across_inputs(
+        self,
+        sample_weight_graph_data: WeightGraphData,
+        ids: list[int] | list[str],
+        multigraph: bool,
+    ) -> None:
+        """NetworkX input must give the same ids, costs and geometries as GeoDataFrame input."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        renamed = dict(zip([1, 2, 3], ids, strict=True))
+        nodes_dict["building"].index = ids
+        for edge_type, edge_gdf in edges_dict.items():
+            edge_gdf.index = pd.MultiIndex.from_tuples(
+                [
+                    (
+                        renamed[u] if edge_type[0] == "building" else u,
+                        renamed[v] if edge_type[2] == "building" else v,
+                    )
+                    for u, v in edge_gdf.index
+                ]
+            )
+        graph = gdf_to_nx(nodes=nodes_dict, edges=edges_dict, multigraph=multigraph)
+
+        results = [
+            add_metapaths_by_weight(
+                source,
+                endpoint_type="building",
+                weight="weight",
+                threshold=15.0,
+                new_relation_name="near",
+            )[1][("building", "near", "building")]
+            for source in ((nodes_dict, edges_dict), graph)
+        ]
+
+        records = [
+            {
+                pair: (cost, geometry.wkt)
+                for pair, cost, geometry in zip(
+                    result.index, result["weight"], result.geometry, strict=True
+                )
+            }
+            for result in results
+        ]
+        assert set(map(frozenset, records[0])) == {frozenset(ids[:2]), frozenset(ids[1:])}
+        assert records[1] == records[0]
+
+    def test_add_metapaths_by_weight_leaves_inputs_unchanged(
+        self, sample_weight_graph_data: WeightGraphData
+    ) -> None:
+        """Neither the edge dictionary nor the NetworkX graph of the caller may change."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        edge_types = list(edges_dict)
+        graph = gdf_to_nx(nodes=nodes_dict, edges=edges_dict)
+        num_edges = graph.number_of_edges()
+        relation = ("building", "near", "building")
+        options: dict[str, Any] = {
+            "endpoint_type": "building",
+            "weight": "weight",
+            "threshold": 15.0,
+            "new_relation_name": "near",
+        }
+
+        _, edges_out = add_metapaths_by_weight((nodes_dict, edges_dict), **options)
+        graph_out = add_metapaths_by_weight(graph, as_nx=True, **options)
+
+        assert isinstance(graph_out, nx.Graph)
+        assert relation in edges_out
+        assert list(edges_dict) == edge_types
+        assert graph_out.number_of_edges() == num_edges + 2
+        assert relation in graph_out.graph["edge_types"]
+        assert graph.number_of_edges() == num_edges
+        assert list(graph.graph["edge_types"]) == edge_types
+
+    def test_add_metapaths_by_weight_without_paths_respects_output_format(
+        self, sample_weight_graph_data: WeightGraphData
+    ) -> None:
+        """The requested format must be returned even when no edges can be added."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        graph = gdf_to_nx(nodes=nodes_dict, edges=edges_dict)
+        options: dict[str, Any] = {
+            "endpoint_type": "nonexistent",
+            "weight": "weight",
+            "threshold": 15.0,
+        }
+
+        converted = add_metapaths_by_weight(
+            (nodes_dict, edges_dict), as_nx=True, multigraph=True, **options
+        )
+        nodes_out, edges_out = add_metapaths_by_weight(graph, **options)
+
+        assert isinstance(converted, nx.MultiGraph)
+        assert add_metapaths_by_weight(graph, as_nx=True, **options) is graph
+        assert set(nodes_out) == set(nodes_dict)
+        assert set(edges_out) == set(edges_dict)
 
     def test_add_metapaths_by_weight_edge_type_filter_nx(
         self, sample_weight_graph_data: WeightGraphData

@@ -814,20 +814,15 @@ def _without_unneeded_enclosures(
     geopandas.GeoDataFrame
         The enclosures to tessellate, with their original index.
     """
-    shapes = np.asarray(enclosures.geometry)
-    buildings = np.asarray(geometry.geometry)
-    unneeded = np.flatnonzero(~needed)
-    inside, which = geometry.sindex.query(shapes[unneeded], predicate="intersects")
-    shared = shapely.area(shapely.intersection(buildings[which], shapes[unneeded][inside]))
-    counted = shared > shapely.area(buildings[which]) * threshold
-    divided = np.bincount(inside[counted], minlength=len(unneeded)) > 1
-    keep = np.ones(len(enclosures), dtype=bool)
-    keep[unneeded[divided]] = False
-    left, _ = geometry.sindex.query(shapes[keep], predicate="intersects")
-    # momepy needs at least one enclosure to divide.
-    if not keep.any() or np.bincount(left, minlength=1).max() < 2:
-        return enclosures
-    return enclosures.loc[keep]
+    owner, inside = geometry.sindex.query(enclosures.geometry, predicate="intersects")
+    buildings = np.asarray(geometry.geometry)[inside]
+    shared = shapely.area(shapely.intersection(buildings, np.asarray(enclosures.geometry)[owner]))
+    counted = shared > shapely.area(buildings) * threshold
+    divided = np.bincount(owner[counted], minlength=len(enclosures)) > 1
+    keep = needed | ~divided
+    # momepy needs at least one enclosure that several buildings touch.
+    touching = np.bincount(owner, minlength=len(enclosures))
+    return enclosures[keep] if touching[keep].max(initial=0) > 1 else enclosures
 
 
 def _recover_tessellation_without_splits(
