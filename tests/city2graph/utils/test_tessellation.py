@@ -14,6 +14,7 @@ from shapely.geometry import LineString
 from shapely.geometry import MultiPolygon
 from shapely.geometry import Point
 from shapely.geometry import Polygon
+from shapely.geometry import box
 
 from city2graph import utils
 from tests.city2graph import helpers
@@ -75,6 +76,21 @@ class TestCreateTessellation:
         if not expect_empty:
             helpers.assert_has_columns(tessellation, ["tess_id"])
             assert tessellation.crs == geometry.crs
+
+    def test_morphological_tessellation_forwards_momepy_options(
+        self, sample_buildings_gdf: gpd.GeoDataFrame
+    ) -> None:
+        """Without barriers, extra options must reach momepy instead of being ignored."""
+        extent = box(*sample_buildings_gdf.total_bounds).buffer(1, join_style="mitre")
+
+        default = utils.create_tessellation(sample_buildings_gdf)
+        clipped = utils.create_tessellation(sample_buildings_gdf, clip=extent, grid_size=1e-3)
+
+        assert len(clipped) == len(default)
+        assert clipped.total_bounds == pytest.approx(extent.bounds)
+        assert default.total_bounds != pytest.approx(extent.bounds)
+        with pytest.raises(TypeError, match="unknown_option"):
+            utils.create_tessellation(sample_buildings_gdf, unknown_option=1)
 
     def test_tessellation_handles_degenerate_inputs(
         self,

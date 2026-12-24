@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING
+from typing import Any
+from typing import cast
 
 import geopandas as gpd
 import networkx as nx
@@ -23,6 +25,43 @@ from tests.city2graph.helpers import make_nx_graph
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+def _frames_with_secondary_geometry() -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """Return nodes and edges with extra geometry columns, one of them in another CRS."""
+    nodes = gpd.GeoDataFrame(geometry=[Point(0, 0), Point(1, 0)], index=["a", "b"], crs=27700)
+    edges = gpd.GeoDataFrame(
+        geometry=[LineString([(0, 0), (1, 0)])],
+        index=pd.MultiIndex.from_tuples([("a", "b")]),
+        crs=27700,
+    )
+    for frame in (nodes, edges):
+        frame["footprint"] = frame.geometry.buffer(1)
+        frame["lonlat"] = frame.geometry.to_crs(4326)
+    return nodes, edges
+
+
+def _roundtrip(
+    nodes: gpd.GeoDataFrame,
+    edges: gpd.GeoDataFrame,
+    *,
+    hetero: bool,
+    keep_geom: bool = True,
+    multigraph: bool = False,
+    recorded_columns: list[str] | None = None,
+) -> tuple[Any, Any]:
+    """Convert to NetworkX and back, as a single graph or as one typed layer."""
+    edge_type = ("place", "connects", "place")
+    graph = gdf_to_nx(
+        {"place": nodes} if hetero else nodes,
+        {edge_type: edges} if hetero else edges,
+        keep_geom=keep_geom,
+        multigraph=multigraph,
+    )
+    if recorded_columns is not None:
+        graph.graph.update(node_geom_cols=recorded_columns, edge_geom_cols=recorded_columns)
+    nodes_out, edges_out = cast("tuple[Any, Any]", nx_to_gdf(graph))
+    return (nodes_out["place"], edges_out[edge_type]) if hetero else (nodes_out, edges_out)
 
 
 @pytest.fixture
@@ -594,6 +633,51 @@ class TestNxToGdf:
         assert restored[edge_type].index.tolist() == [("a", "b")]
         assert restored[edge_type]["weight"].tolist() == [7.0]
         assert edges.geometry.isna().all()
+
+    @pytest.mark.parametrize("multigraph", [False, True])
+    @pytest.mark.parametrize("hetero", [False, True])
+    def test_secondary_geometry_columns_roundtrip(self, hetero: bool, multigraph: bool) -> None:
+        """Secondary geometry columns must keep their type, values and own CRS."""
+        nodes, edges = _frames_with_secondary_geometry()
+        nodes_out, edges_out = _roundtrip(nodes, edges, hetero=hetero, multigraph=multigraph)
+
+        assert_geodataframe_equal(nodes_out, nodes, check_like=True)
+        assert_geodataframe_equal(edges_out[edges.columns], edges)
+        assert nodes_out["lonlat"].crs == nodes["lonlat"].crs
+        assert edges_out["lonlat"].crs == edges["lonlat"].crs
+
+    @pytest.mark.parametrize("hetero", [False, True])
+    def test_geometry_columns_from_earlier_metadata(self, hetero: bool) -> None:
+        """Graphs from earlier versions, without a CRS per column, must stay readable."""
+        nodes, edges = _frames_with_secondary_geometry()
+        nodes_out, edges_out = _roundtrip(
+            nodes,
+            edges,
+            hetero=hetero,
+            recorded_columns=[] if hetero else ["geometry", "footprint"],
+        )
+
+        for restored, original in ((nodes_out, nodes), (edges_out, edges)):
+            assert restored.crs == original.crs
+            assert restored["footprint"].tolist() == original["footprint"].tolist()
+            if not hetero:
+                assert restored["footprint"].crs == original.crs
+
+    @pytest.mark.parametrize("hetero", [False, True])
+    def test_keep_geom_false_drops_renamed_active_geometry(self, hetero: bool) -> None:
+        """The active geometry must be dropped whatever its column name."""
+        nodes, edges = _frames_with_secondary_geometry()
+        nodes_out, edges_out = _roundtrip(
+            nodes.rename_geometry("shape"),
+            edges.rename_geometry("shape"),
+            hetero=hetero,
+            keep_geom=False,
+        )
+
+        assert "shape" not in nodes_out.columns
+        assert "shape" not in edges_out.columns
+        assert nodes_out.geometry.tolist() == nodes.geometry.tolist()
+        assert nodes_out["footprint"].crs == nodes["footprint"].crs
 
     def test_heterogeneous_edge_processing(
         self,

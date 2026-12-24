@@ -1198,6 +1198,15 @@ class TestBridgeNodes:
         with pytest.raises(ValueError, match="radius is required"):
             bridge_nodes({"source": points, "target": points}, proximity_method="fixed_radius")
 
+    @pytest.mark.parametrize("method", ["knn", "fixed_radius"])
+    def test_bridge_nodes_rejects_unknown_keywords(
+        self, small_points: gpd.GeoDataFrame, method: str
+    ) -> None:
+        """Misspelt options must not be ignored."""
+        layers = {"a": small_points.iloc[[0]], "b": small_points.iloc[1:]}
+        with pytest.raises(TypeError, match=r"Unexpected keyword arguments: K, metric\."):
+            bridge_nodes(layers, method, k=1, radius=5.0, K=3, metric="manhattan")
+
     def test_bridge_nodes_type_filters(self, small_points: gpd.GeoDataFrame) -> None:
         """bridge_nodes can restrict sources/targets when filters are provided."""
         layers = {
