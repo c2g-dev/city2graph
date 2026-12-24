@@ -912,31 +912,23 @@ def _enclosures_within_reach(
     field = context.field
     if field is None or math.isinf(context.extent_buffer):
         return np.ones(len(enclosures), dtype=bool)
-    reached = [
-        record[2]
-        for record in field.edge_records
-        if record is field.source_edge
-        or min(field.endpoint_lengths.get(node, math.inf) for node in record[:2]) <= distance
-    ]
-    shapes = np.asarray(enclosures.geometry)
-    needed = np.zeros(len(enclosures), dtype=bool)
+    reached = [edge[2] for edge in _edges_within_reach(field, distance)]
+    hulls = shapely.convex_hull(np.asarray(enclosures.geometry))
     # One metre more than the limit leaves room for rounding.
     near, _ = STRtree(reached).query(
-        shapely.convex_hull(shapes), predicate="dwithin", distance=context.extent_buffer + 1.0
+        hulls, predicate="dwithin", distance=context.extent_buffer + 1.0
     )
-    needed[near] = True
-    buildings = context.buildings.iloc[
-        _geometry_ilocs_within_network_distance(
-            context.buildings.geometry.centroid,
-            context.segments,
-            context.center_point,
-            distance,
-            context.extent_buffer,
-            field=field,
-        )
-    ]
-    touched, _ = buildings.sindex.query(shapes, predicate="intersects")
-    needed[touched] = True
+    buildings = _filter_buildings_by_network_distance(
+        context.buildings,
+        context.segments,
+        context.center_point,
+        distance,
+        context.extent_buffer,
+        field=field,
+    )
+    touched, _ = buildings.sindex.query(enclosures.geometry, predicate="intersects")
+    needed = np.zeros(len(enclosures), dtype=bool)
+    needed[near] = needed[touched] = True
     return needed
 
 
@@ -3260,9 +3252,7 @@ class _ReachabilityField(typing.NamedTuple):
     The node identities of ``endpoint_lengths`` and ``edge_records`` are the exact
     endpoint coordinate tuples assigned by :func:`gdf_to_nx` (which keys implicit
     nodes by their coordinate), so segment endpoints can be matched directly
-    against the cost field without a separate rounding scheme. ``edge_tree`` is an
-    STRtree over ``edge_records`` geometries (aligned by position) used to prune
-    the edges that need examining for a given destination geometry.
+    against the cost field without a separate rounding scheme.
     """
 
     endpoint_lengths: dict[typing.Hashable, float]
@@ -3270,7 +3260,6 @@ class _ReachabilityField(typing.NamedTuple):
     source_edge: tuple[typing.Hashable, typing.Hashable, LineString, float]
     source_along: float
     source_access: float
-    edge_tree: STRtree
 
 
 def _network_reachability_field(
@@ -3327,7 +3316,6 @@ def _network_reachability_field(
         source_edge=source_edge,
         source_along=source_along,
         source_access=source_access,
-        edge_tree=STRtree([record[2] for record in edge_records]),
     )
 
 
@@ -3351,9 +3339,9 @@ def _geometry_ilocs_within_network_distance(
     disconnected (forcing a long straight-line access leg across barriers) is not
     retained on the strength of a distant reachable street.
 
-    Only edges whose perpendicular access is within ``extent_buffer`` can satisfy
-    the access cap, so the field's STRtree restricts the per-geometry scan to that
-    neighbourhood instead of every network edge.
+    Only edges with an endpoint within ``max_distance`` (or the centre's own edge)
+    and within ``extent_buffer`` of a geometry can satisfy both caps, so only those
+    pairs of a geometry and an edge are examined.
 
     Parameters
     ----------
@@ -3383,81 +3371,60 @@ def _geometry_ilocs_within_network_distance(
     if field is None:
         return []
 
-    if math.isinf(extent_buffer):
-        return [
-            iloc
-            for iloc, geometry in enumerate(geometries)
-            if _reachable_within_caps(
-                geometry,
-                field.endpoint_lengths,
-                field.edge_records,
-                field.source_edge,
-                field.source_along,
-                field.source_access,
-                max_distance,
-                extent_buffer,
-            )
-        ]
-    return _ilocs_within_caps(np.asarray(geometries), field, max_distance, extent_buffer)
+    edges = _edges_within_reach(field, max_distance)
+    endpoint_costs = [[field.endpoint_lengths.get(n, math.inf) for n in e[:2]] for e in edges]
+    from_cost, to_cost = np.array(endpoint_costs).T
+    lines = np.array([edge[2] for edge in edges], dtype=object)
+    lengths = np.array([edge[3] for edge in edges])
+    is_source = np.array([edge is field.source_edge for edge in edges])
+    tree = STRtree(lines)
+    points = np.asarray(geometries)
+    kept = np.zeros(len(points), dtype=bool)
+
+    # Batches bound the number of point and edge pairs held at once.
+    for batch in np.array_split(np.arange(len(points)), len(points) // 500 + 1):
+        near, edge = tree.query(points[batch], predicate="dwithin", distance=extent_buffer)
+        near = batch[near]
+        along = shapely.line_locate_point(lines[edge], points[near])
+        foot = shapely.line_interpolate_point(lines[edge], along)
+        cost = np.minimum(
+            from_cost[edge] + along, to_cost[edge] + np.maximum(lengths[edge] - along, 0.0)
+        )
+        from_source = field.source_access + np.abs(along - field.source_along)
+        cost = np.where(is_source[edge], np.minimum(cost, from_source), cost)
+        within = (shapely.distance(points[near], foot) <= extent_buffer) & (cost <= max_distance)
+        kept[near[within]] = True
+    return np.flatnonzero(kept).tolist()
 
 
-def _ilocs_within_caps(
-    points: np.ndarray,
-    field: _ReachabilityField,
-    max_distance: float,
-    extent_buffer: float,
-) -> list[int]:
+def _edges_within_reach(
+    field: _ReachabilityField, max_distance: float
+) -> list[tuple[typing.Hashable, typing.Hashable, LineString, float]]:
     """
-    Apply :func:`_reachable_within_caps` to many points in array operations.
+    Return the edges along which a point can lie within a network distance.
 
-    The same projections and comparisons are evaluated for every pair of a point
-    and an edge within ``extent_buffer`` of it, so the points kept are the same as
-    when each point is tested on its own.
+    Walking onto an edge from one of its endpoints never costs less than reaching
+    that endpoint, so no other edge can hold a point within the distance.
 
     Parameters
     ----------
-    points : numpy.ndarray
-        The destination points to test, in their original order.
     field : _ReachabilityField
-        The shared cost field whose STRtree indexes the edge geometries.
+        The shared cost field.
     max_distance : float
-        Maximum network distance from the centre to the projection foot.
-    extent_buffer : float
-        Maximum perpendicular access distance from the foot to a point.
+        Maximum network distance from the centre.
 
     Returns
     -------
-    list[int]
-        Integer positions of the reachable points, in ascending order.
+    list[tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]]
+        The centre's own edge and every edge with an endpoint within the distance.
     """
-    records = field.edge_records
-    unreachable = math.inf
-    from_length = np.array([field.endpoint_lengths.get(r[0], unreachable) for r in records])
-    to_length = np.array([field.endpoint_lengths.get(r[1], unreachable) for r in records])
-    lines = np.array([r[2] for r in records], dtype=object)
-    lengths = np.array([r[3] for r in records])
-    is_source = np.array([r is field.source_edge for r in records])
-
-    point_ilocs, edge_ilocs = field.edge_tree.query(
-        points, predicate="dwithin", distance=extent_buffer
-    )
-    # An edge without a reachable endpoint is never a way to a point.
-    usable = np.isfinite(np.minimum(from_length, to_length))[edge_ilocs]
-    point_ilocs, edge_ilocs = point_ilocs[usable], edge_ilocs[usable]
-
-    near_points, near_lines = points[point_ilocs], lines[edge_ilocs]
-    along = shapely.line_locate_point(near_lines, near_points)
-    access = shapely.distance(near_points, shapely.line_interpolate_point(near_lines, along))
-    cost = np.minimum(
-        from_length[edge_ilocs] + along,
-        to_length[edge_ilocs] + np.maximum(lengths[edge_ilocs] - along, 0.0),
-    )
-    on_source = is_source[edge_ilocs]
-    cost[on_source] = np.minimum(
-        cost[on_source], field.source_access + np.abs(along[on_source] - field.source_along)
-    )
-    kept = (access <= extent_buffer) & (cost <= max_distance)
-    return [int(iloc) for iloc in np.unique(point_ilocs[kept])]
+    costs = field.endpoint_lengths
+    return [
+        record
+        for record in field.edge_records
+        if record is field.source_edge
+        or min(costs.get(node, math.inf) for node in record[:2]) <= max_distance
+    ]
 
 
 def _ensure_graph_edge_lengths(graph: nx.Graph) -> None:
@@ -3569,75 +3536,6 @@ def _connect_point_to_nearest_edge(
     graph.add_edge(point_node_id, from_node, length=access_distance + along)
     graph.add_edge(point_node_id, to_node, length=access_distance + max(length - along, 0.0))
     return edge_record, along, access_distance
-
-
-def _reachable_within_caps(
-    point: Point,
-    endpoint_lengths: dict[typing.Hashable, float],
-    edge_records: list[tuple[typing.Hashable, typing.Hashable, LineString, float]],
-    source_edge: tuple[typing.Hashable, typing.Hashable, LineString, float],
-    source_along: float,
-    source_access: float,
-    max_distance: float,
-    extent_buffer: float,
-) -> bool:
-    """
-    Decide whether a point is reachable within both the network and access caps.
-
-    For every reachable edge the point is projected onto its foot, splitting the
-    last leg into two independently-bounded terms: the network cost to reach the
-    foot (the centre endpoint costs plus the along-edge distance) and the
-    perpendicular access distance from the foot to the point. The point is kept
-    when some edge holds the network cost within ``max_distance`` *and* the
-    access distance within ``extent_buffer``. Keeping the access term out of the
-    network budget prevents a straight-line access leg that crosses barriers from
-    being mistaken for walkable network distance.
-
-    Parameters
-    ----------
-    point : shapely.geometry.Point
-        The destination point to test.
-    endpoint_lengths : dict[typing.Hashable, float]
-        Shortest-path cost from the centre to each reachable network node.
-    edge_records : list[tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]]
-        Candidate edges to examine.
-    source_edge : tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]
-        The edge onto which the centre was snapped.
-    source_along : float
-        Along-edge distance of the centre projection on ``source_edge``.
-    source_access : float
-        Access distance from the centre to ``source_edge``.
-    max_distance : float
-        Maximum network distance from the centre to the projection foot.
-    extent_buffer : float
-        Maximum perpendicular access distance from the foot to ``point``.
-
-    Returns
-    -------
-    bool
-        ``True`` when at least one edge satisfies both caps, ``False`` otherwise.
-    """
-    for edge_record in edge_records:
-        from_node, to_node, geometry, length = edge_record
-        from_length = endpoint_lengths.get(from_node)
-        to_length = endpoint_lengths.get(to_node)
-        if from_length is None and to_length is None:
-            continue
-
-        along, access_distance = _projected_edge_access(point, geometry)
-        if access_distance > extent_buffer:
-            continue
-
-        network_cost = math.inf
-        if edge_record is source_edge:
-            network_cost = min(network_cost, source_access + abs(along - source_along))
-        if from_length is not None:
-            network_cost = min(network_cost, from_length + along)
-        if to_length is not None:
-            network_cost = min(network_cost, to_length + max(length - along, 0.0))
-        if network_cost <= max_distance:
-            return True
-    return False
 
 
 def _projected_edge_access(point: Point, line: LineString) -> tuple[float, float]:
