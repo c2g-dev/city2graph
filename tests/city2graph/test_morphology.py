@@ -2,6 +2,7 @@
 
 import inspect
 import logging
+import math
 import warnings
 from collections.abc import Callable
 from functools import partial
@@ -10,6 +11,7 @@ from unittest.mock import Mock
 
 import geopandas as gpd
 import networkx as nx
+import numpy as np
 import pandas as pd
 import pytest
 from geopandas.testing import assert_geodataframe_equal
@@ -29,6 +31,7 @@ from city2graph.morphology import movement_to_movement_graph
 from city2graph.morphology import place_to_movement_graph
 from city2graph.morphology import place_to_place_graph
 from city2graph.morphology import segments_to_graph
+from city2graph.utils import create_tessellation
 from tests.city2graph import helpers
 from tests.city2graph.helpers import assert_as_nx_deprecation
 from tests.city2graph.helpers import assert_valid_nx_graph
@@ -54,6 +57,64 @@ IMMUTABILITY_OPTION_SETS: list[dict[str, Any]] = [
 # module scope (never nested inside a test) and receive any per-test state via
 # ``functools.partial`` rather than closures.
 # ---------------------------------------------------------------------------
+
+
+def _every_enclosure(enclosures: gpd.GeoDataFrame, **_: object) -> np.ndarray:
+    """Stand in for the choice of blocks within reach by asking for all of them."""
+    return np.ones(len(enclosures), dtype=bool)
+
+
+def _ilocs_one_by_one(
+    points: np.ndarray,
+    field: morph._ReachabilityField,
+    max_distance: float,
+    extent_buffer: float,
+) -> list[int]:
+    """Stand in for the joint reachability test by testing every point on its own."""
+    return [
+        iloc
+        for iloc, point in enumerate(points)
+        if morph._reachable_within_caps(
+            point,
+            field.endpoint_lengths,
+            field.edge_records,
+            field.source_edge,
+            field.source_along,
+            field.source_access,
+            max_distance,
+            extent_buffer,
+        )
+    ]
+
+
+def _count_cells(
+    original: Callable[..., gpd.GeoDataFrame], counts: list[int], *args: object, **kwargs: object
+) -> gpd.GeoDataFrame:
+    """Record how many cells ``original`` makes."""
+    cells = original(*args, **kwargs)
+    counts.append(len(cells))
+    return cells
+
+
+@pytest.fixture
+def town(sample_crs: str) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoSeries]:
+    """Return buildings, streets and a centre: 12 by 12 blocks with four buildings each."""
+    steps = [50 * i for i in range(12)]
+    ends = [*steps, 600]
+    lines = [LineString([(x, y), (x + 50, y)]) for x in steps for y in ends]
+    lines += [LineString([(x, y), (x, y + 50)]) for x in ends for y in steps]
+    homes = [
+        box(x + dx, y + dy, x + dx + 8 + (x + y) // 50 % 5, y + dy + 9)
+        for x in steps
+        for y in steps
+        for dx in (6, 28)
+        for dy in (6, 30)
+    ]
+    return (
+        gpd.GeoDataFrame(geometry=homes, crs=sample_crs),
+        gpd.GeoDataFrame(geometry=lines, crs=sample_crs),
+        gpd.GeoSeries([Point(103, 101)], crs=sample_crs),
+    )
 
 
 @pytest.fixture
@@ -1968,6 +2029,57 @@ class TestMorphologicalGraphs:
 
         assert_geodataframe_equal(small_buildings_gdf, buildings_before)
         assert_geodataframe_equal(small_segments_gdf, segments_before)
+
+    @pytest.mark.parametrize(
+        ("single_homes_within", "extent_buffer"), [(0.0, 30.0), (1000.0, 30.0), (0.0, math.inf)]
+    )
+    @pytest.mark.parametrize(
+        ("name", "stand_in"),
+        [
+            ("_enclosures_within_reach", _every_enclosure),
+            ("_ilocs_within_caps", _ilocs_one_by_one),
+        ],
+    )
+    def test_shortcuts_leave_the_graphs_unchanged(
+        self,
+        town: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoSeries],
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        stand_in: Callable[..., Any],
+        single_homes_within: float,
+        extent_buffer: float,
+    ) -> None:
+        """Every table equals the one made without skipping blocks or joint tests."""
+        buildings, streets, center = town
+        # Every block near the centre keeps one of its four buildings.
+        near = buildings.distance(center.iloc[0]) < single_homes_within
+        buildings = buildings[~near | (np.arange(len(buildings)) % 4 == 0)]
+        counts: list[int] = []
+        monkeypatch.setattr(
+            morph, "create_tessellation", partial(_count_cells, create_tessellation, counts)
+        )
+        build = partial(
+            morphological_graphs,
+            buildings,
+            streets,
+            [60.0, 120.0],
+            center,
+            clipping_buffer=math.inf if math.isinf(extent_buffer) else 300.0,
+            extent_buffer=extent_buffer,
+            keep_buildings=True,
+        )
+        actual = build()
+        monkeypatch.setattr(morph, name, stand_in)
+        expected = build()
+
+        skips = stand_in is _every_enclosure and extent_buffer == 30.0 and not single_homes_within
+        assert (counts[0] < counts[1]) == skips
+        assert 0 < len(expected[60.0][0]["place"]) <= len(expected[120.0][0]["place"])
+        for distance, tables in expected.items():
+            for expected_part, actual_part in zip(tables, actual[distance], strict=True):
+                assert expected_part.keys() == actual_part.keys()
+                for key, table in expected_part.items():
+                    assert_geodataframe_equal(actual_part[key].sort_index(), table.sort_index())
 
 
 class TestSegmentsToGraph:
