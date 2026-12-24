@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from playwright.sync_api import Browser
     from playwright.sync_api import Page
+    from playwright.sync_api import Route
 
 SITE = os.environ.get("CITY2GRAPH_DOCS_SITE")
 pytestmark = pytest.mark.skipif(not SITE, reason="Set CITY2GRAPH_DOCS_SITE to a built site")
@@ -191,6 +192,72 @@ def test_not_found_page_resolves_versioned_assets(page: Page, docs_server: str) 
     page.wait_for_function("document.querySelector('.md-header img').naturalWidth > 0")
     assert page.locator(".md-content").is_visible()
     assert page.evaluate("getComputedStyle(document.body).fontFamily").startswith("Inter")
+
+
+def test_fonts_are_self_hosted(page: Page, docs_server: str) -> None:
+    """Load every text font from the site itself, under its licence."""
+    requested: list[str] = []
+    page.on("request", lambda request: requested.append(request.url))
+    page.goto(docs_server + "api/proximity.html", wait_until="load")
+    loaded = page.evaluate(
+        "document.fonts.ready.then(fonts => [...fonts]"
+        ".filter(font => font.status === 'loaded').map(font => font.family.replaceAll('\"', '')))"
+    )
+    assert {"Inter", "Outfit", "Fira Code"} <= set(loaded)
+    assert not [url for url in requested if "fonts.googleapis" in url or "fonts.gstatic" in url]
+    assert SITE
+    fonts = Path(SITE, "assets/fonts")
+    assert sum(font.stat().st_size for font in fonts.glob("*.woff2")) < 120_000
+    for name in ("Inter", "FiraCode", "Outfit"):
+        assert "SIL OPEN FONT LICENSE" in (fonts / f"OFL-{name}.txt").read_text()
+
+
+def test_first_paint_uses_site_fonts(page: Page, docs_server: str) -> None:
+    """Choose the fonts in CSS alone, so that scripts do not restyle painted text."""
+    page.route("**/*.js", lambda route: route.abort())
+    page.goto(docs_server, wait_until="load")
+    for selector, font in ((".md-content p", "Inter"), (".md-content h1", "Outfit")):
+        family = page.locator(selector).first.evaluate("node => getComputedStyle(node).fontFamily")
+        assert family.startswith(f'{font}, "{font} Fallback"')
+
+
+@pytest.mark.parametrize("width", [390, 1350])
+def test_home_page_badges_do_not_shift_content(page: Page, docs_server: str, width: int) -> None:
+    """Hold the place of external badges whether they load, change or fail."""
+
+    def answer(route: Route, size: int | None) -> None:
+        if size is None:
+            route.abort()
+        else:
+            svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="20"/>'
+            route.fulfill(content_type="image/svg+xml", body=svg)
+
+    boxes = []
+    for size in (None, 60, 300):
+        page.unroute_all()
+        page.route(lambda url: not url.startswith(docs_server), partial(answer, size=size))
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(docs_server, wait_until="load")
+        page.evaluate("document.fonts.ready.then(() => null)")
+        badges = page.locator("img.badge")
+        assert badges.count() == 9
+        boxes.append([badges.nth(index).bounding_box() for index in range(9)])
+    assert boxes[0] == boxes[1] == boxes[2]
+
+
+def test_home_page_hero_is_light() -> None:
+    """Keep the first image small while social previews use the PNG."""
+    from bs4 import BeautifulSoup  # noqa: PLC0415
+
+    assert SITE
+    page = BeautifulSoup(Path(SITE, "index.html").read_text(), "html.parser")
+    hero = page.select_one(".md-content img")
+    assert hero
+    assert (hero.get("width"), hero.get("height")) == ("1280", "640")
+    assert Path(SITE, str(hero["src"])).stat().st_size < 300_000
+    social = page.select_one('meta[property="og:image"]')
+    assert social
+    assert str(social["content"]).endswith("/assets/logos/social_preview_city2graph.png")
 
 
 def test_site_payload_budget_and_exclusions() -> None:

@@ -36,9 +36,9 @@
 {% endblock %}
 
 {% block fonts %}
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Fira+Code:wght@400;500;600&amp;family=Outfit:wght@400;500;600;700&amp;display=swap">
+{# Self-hosted in stylesheets/custom.css; preload the two used above the fold. #}
+<link rel="preload" href="{{ 'assets/fonts/inter.woff2' | url }}" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{ 'assets/fonts/outfit.woff2' | url }}" as="font" type="font/woff2" crossorigin>
 {% endblock %}
 
 {% block site_meta %}
