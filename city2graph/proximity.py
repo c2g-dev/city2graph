@@ -27,10 +27,11 @@ if TYPE_CHECKING:  # Only needed for typing annotations
     from collections.abc import Iterable
     from collections.abc import Iterator
 
+    import libpysal
+
 
 # Third-party imports
 import geopandas as gpd
-import libpysal
 import networkx as nx
 import numpy as np
 import numpy.typing as npt
@@ -2848,6 +2849,8 @@ def _create_spatial_weights(
     libpysal.weights.W
         Spatial weights object keyed by polygon indices.
     """
+    import libpysal  # noqa: PLC0415 - slow to import and needed only for contiguity
+
     # Validation handled by _validate_contiguity_input
 
     ids = list(gdf.index)
