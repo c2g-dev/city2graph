@@ -1,6 +1,7 @@
 """Graph conversion, metadata, and validation utilities."""
 
 # Standard library imports
+import itertools
 import logging
 import typing
 from collections.abc import Iterable
@@ -752,11 +753,13 @@ class NxConverter(BaseGraphConverter):
         edge_type : str or tuple, optional
             The type of the edges being added.
         """
-        keys = (
+        keys: Iterable[Any] = (
             edges_gdf.index.get_level_values(2)
             if edges_gdf.index.nlevels == 3
             else range(len(edges_gdf))
         )
+        if graph.number_of_edges() > 0:
+            keys = self._replace_taken_keys(graph, u_nodes, v_nodes, list(keys))
         edges_to_add_multi = (
             (
                 u,
@@ -778,6 +781,49 @@ class NxConverter(BaseGraphConverter):
             )
         )
         graph.add_edges_from(edges_to_add_multi)
+
+    @staticmethod
+    def _replace_taken_keys(
+        graph: nx.MultiGraph, u_nodes: pd.Series, v_nodes: pd.Series, keys: list[Any]
+    ) -> list[Any]:
+        """
+        Replace the keys that edges of other types already use.
+
+        Keys only identify edges within their own type, so edges of two types
+        between the same nodes can share one. NetworkX would then overwrite
+        the first edge with the second. Other keys are kept.
+
+        Parameters
+        ----------
+        graph : networkx.MultiGraph
+            Graph that holds the edges of the types added before.
+        u_nodes : pandas.Series
+            Series of source node identifiers.
+        v_nodes : pandas.Series
+            Series of target node identifiers.
+        keys : list[Any]
+            Key of each edge within its type.
+
+        Returns
+        -------
+        list[Any]
+            Key of each edge in the graph.
+        """
+        own_keys = set(keys)
+        unused = (key for key in itertools.count(len(keys)) if key not in own_keys)
+        replaced: dict[tuple[Any, Any], int] = {}
+        result = []
+        for u, v, key in zip(u_nodes, v_nodes, keys, strict=True):
+            # NetworkX itself chooses a new key for None.
+            if key is None or not graph.has_edge(u, v, key):
+                result.append(key)
+                continue
+            # Rows with the same key and nodes remain one edge, as within a single type.
+            edge = ((u, v) if graph.is_directed() else frozenset((u, v)), key)
+            if edge not in replaced:
+                replaced[edge] = next(new for new in unused if not graph.has_edge(u, v, new))
+            result.append(replaced[edge])
+        return result
 
     def _add_simple_graph_edges(
         self,
@@ -1414,7 +1460,10 @@ def gdf_to_nx(
         preserved as attributes in the NetworkX graph.
     multigraph : bool, default False
         If True, a `networkx.MultiGraph` is created, which can store multiple
-        edges between the same two nodes.
+        edges between the same two nodes. An edge receives a new integer key
+        when an edge of another type between the same nodes already uses its
+        own. Without this option, the graph holds one edge per pair of nodes,
+        so edges of different types replace each other.
     directed : bool, default False
         If True, a directed graph (`networkx.DiGraph` or `networkx.MultiDiGraph`)
         is created. Otherwise, an undirected graph is created.
