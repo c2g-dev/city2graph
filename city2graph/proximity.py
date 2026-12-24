@@ -388,6 +388,109 @@ class DistanceMetric:
             coordinates.append(self._network_edge_coordinates[edge])
         return LineString(np.concatenate(coordinates))
 
+    def edge_data(
+        self,
+        coords: npt.NDArray[np.floating],
+        node_ids: list[Any],
+        edges: list[EdgePair],
+        network_cutoff: float | None = None,
+    ) -> tuple[list[float], list[LineString]]:
+        """
+        Compute weights and geometries for edges.
+
+        The method inspects the active distance metric to derive both scalar
+        weights and representative geometries for each candidate edge.
+
+        Parameters
+        ----------
+        coords : numpy.ndarray
+            Node coordinates.
+        node_ids : list
+            Node IDs aligned with ``coords``. The last position of a repeated
+            ID supplies its coordinates.
+        edges : list[EdgePair]
+            List of edges to compute data for.
+        network_cutoff : float, optional
+            Maximum distance explored by network searches.
+
+        Returns
+        -------
+        tuple[list[float], list[LineString]]
+            Tuple containing lists of weights and geometries.
+        """
+        index = {node: i for i, node in enumerate(node_ids)}
+        sources = [index[u] for u, _v in edges]
+        targets = [index[v] for _u, v in edges]
+        if self.name == "network":
+            return self._network_edge_data(coords, sources, targets, network_cutoff)
+
+        p1 = coords[sources]
+        p2 = coords[targets]
+        if self.name == "manhattan":
+            return (
+                [abs(x1 - x2) + abs(y1 - y2) for (x1, y1), (x2, y2) in zip(p1, p2, strict=True)],
+                [
+                    LineString([(x1, y1), (x2, y1), (x2, y2)])
+                    for (x1, y1), (x2, y2) in zip(p1, p2, strict=True)
+                ],
+            )
+        return (
+            np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1]).tolist(),
+            [LineString([pt1, pt2]) for pt1, pt2 in zip(p1, p2, strict=True)],
+        )
+
+    def _network_edge_data(
+        self,
+        coords: npt.NDArray[np.floating],
+        sources: list[int],
+        targets: list[int],
+        cutoff: float | None,
+    ) -> tuple[list[float], list[LineString]]:
+        """
+        Compute weights and geometries for network edges.
+
+        When network distances are enabled, each graph edge must follow the
+        auxiliary network, so we map sample points to their closest network
+        nodes and trace the shortest paths.
+
+        Parameters
+        ----------
+        coords : numpy.ndarray
+            Node coordinates.
+        sources : list[int]
+            Position in ``coords`` of the first node of each edge.
+        targets : list[int]
+            Position in ``coords`` of the second node of each edge.
+        cutoff : float or None
+            Maximum distance explored by each search.
+
+        Returns
+        -------
+        tuple[list[float], list[LineString]]
+            Tuple containing lists of weights and geometries.
+        """
+        snapped = self._snap_to_network(coords)
+        pairs = [(snapped[u], snapped[v]) for u, v in zip(sources, targets, strict=True)]
+
+        # Search only paths not selected earlier, once per snapped source node
+        # so that co-located sources share a Dijkstra.
+        missing: dict[Any, list[int]] = {}
+        for pair, target in zip(pairs, targets, strict=True):
+            if pair not in self._selected_paths:
+                missing.setdefault(pair[0], []).append(target)
+        for search, _row in self._network_searches(list(missing), [], cutoff):
+            self._active_search = search
+            self._remember_targets(coords[missing[search.source]])
+        self._active_search = None
+
+        weights = []
+        geoms = []
+        for pair, u, v in zip(pairs, sources, targets, strict=True):
+            distance, geometry = self._selected_paths[pair]
+            weights.append(distance)
+            geoms.append(geometry if geometry is not None else LineString([coords[u], coords[v]]))
+        return weights, geoms
+
     @staticmethod
     def _normalize_metric(metric: object) -> str:
         """
@@ -424,18 +527,21 @@ class GraphBuilder:
         GeoDataFrame containing nodes.
     metric : DistanceMetric
         Distance metric used for weights and validation.
-    directed : bool, default False
-        Whether the resulting graph should be directed.
+    geometry : geopandas.GeoSeries, optional
+        Optional point geometries to override centroid-derived positions.
     """
 
     def __init__(
-        self, gdf: gpd.GeoDataFrame, metric: DistanceMetric, directed: bool = False
+        self,
+        gdf: gpd.GeoDataFrame,
+        metric: DistanceMetric,
+        geometry: gpd.GeoSeries | None = None,
     ) -> None:
         """
-        Initialize the GraphBuilder with the core graph context.
+        Initialize the graph with the nodes of a GeoDataFrame.
 
-        The object stores references to the source GeoDataFrame, preferred
-        metric, and graph directionality so repeated operations remain cheap.
+        Coordinates and attributes are extracted from the validated
+        GeoDataFrame, whose CRS must be compatible with the metric.
 
         Parameters
         ----------
@@ -443,37 +549,19 @@ class GraphBuilder:
             GeoDataFrame containing nodes.
         metric : DistanceMetric
             Distance metric to use.
-        directed : bool, default False
-            Whether the graph is directed.
-        """
-        self.gdf = gdf
-        self.metric = metric
-        self.directed = directed
-        self.G = nx.DiGraph() if directed else nx.Graph()
-        self.coords: npt.NDArray[np.floating] | None = None
-        self.node_ids: list[Any] | None = None
-        self.network_cutoff: float | None = None
-
-    def prepare_nodes(self, geometry: gpd.GeoSeries | None = None) -> None:
-        """
-        Add nodes from GeoDataFrame to the graph.
-
-        This method extracts coordinates and attributes from the GeoDataFrame
-        and adds them to the NetworkX graph.
-
-        Parameters
-        ----------
         geometry : geopandas.GeoSeries, optional
             Optional point geometries to override centroid-derived positions.
         """
-        validated_nodes, _, _ = validate_gdf(nodes_gdf=self.gdf)
+        validated_nodes, _, _ = validate_gdf(nodes_gdf=gdf)
         self.gdf = cast("gpd.GeoDataFrame", validated_nodes)
+        self.metric = metric
         geom = geometry.loc[self.gdf.index] if geometry is not None else self.gdf.geometry
         centroids = geom.centroid
-        self.coords = np.column_stack([centroids.x, centroids.y])
+        self.coords: npt.NDArray[np.floating] = np.column_stack([centroids.x, centroids.y])
         self.node_ids = list(self.gdf.index)
 
         # Bulk-add nodes
+        self.G = nx.Graph()
         attrs_list = frame_records(self.gdf)
         self.G.add_nodes_from(
             (
@@ -489,155 +577,29 @@ class GraphBuilder:
         # Validate metric against CRS
         self.metric.validate(self.gdf.crs)
 
-    def add_edges(self, edges: list[EdgePair] | set[EdgePair]) -> None:
+    def add_edges(self, edges: list[EdgePair], network_cutoff: float | None = None) -> None:
         """
         Add edges with weights and geometries.
 
-        Any missing node preparation work is completed automatically so that
-        callers can provide lightweight edge tuples without additional context.
+        Edges are given as lightweight tuples of node IDs, and repeated
+        oriented pairs keep their first position.
 
         Parameters
         ----------
-        edges : list[EdgePair] | set[EdgePair]
-            Collection of edges to add, where each edge is a tuple of (u, v).
+        edges : list[EdgePair]
+            Edges to add, where each edge is a tuple of (u, v).
+        network_cutoff : float, optional
+            Maximum distance explored by network searches.
         """
         if not edges:
             return
 
-        edge_list = list(edges)
-        self.G.add_edges_from(edge_list)
-
-        assert self.coords is not None
-        assert self.node_ids is not None
-
-        weights, geoms = self._compute_edge_data(edge_list)
-        # Preserve first insertion order and last value for repeated oriented
-        # pairs, as the previous attribute dictionaries did.
-        attributes = dict(zip(edge_list, zip(weights, geoms, strict=True), strict=True))
-        for (u, v), (weight, geometry) in attributes.items():
-            self.G[u][v].update(weight=weight, geometry=geometry)
-
-    def _compute_edge_data(self, edges: list[EdgePair]) -> tuple[list[float], list[LineString]]:
-        """
-        Compute weights and geometries for edges.
-
-        The method inspects the active distance metric to derive both scalar
-        weights and representative geometries for each candidate edge.
-
-        Parameters
-        ----------
-        edges : list[EdgePair]
-            List of edges to compute data for.
-
-        Returns
-        -------
-        tuple[list[float], list[LineString]]
-            Tuple containing lists of weights and geometries.
-        """
-        assert self.node_ids is not None
-        assert self.coords is not None
-
-        idx_map = {n: i for i, n in enumerate(self.node_ids)}
-        u_indices = [idx_map[u] for u, v in edges]
-        v_indices = [idx_map[v] for u, v in edges]
-        p1 = self.coords[u_indices]
-        p2 = self.coords[v_indices]
-
-        weights: list[float] = []
-        geoms: list[LineString] = []
-
-        if self.metric.name == "network":
-            return self._compute_network_edge_data(edges, idx_map)
-
-        if self.metric.name == "manhattan":
-            for i in range(len(edges)):
-                w = abs(p1[i][0] - p2[i][0]) + abs(p1[i][1] - p2[i][1])
-                weights.append(w)
-                geoms.append(
-                    LineString([(p1[i][0], p1[i][1]), (p2[i][0], p1[i][1]), (p2[i][0], p2[i][1])])
-                )
-        else:  # Euclidean
-            d = np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1])
-            weights = d.tolist()
-            geoms = [LineString([pt1, pt2]) for pt1, pt2 in zip(p1, p2, strict=False)]
-
-        return weights, geoms
-
-    def _compute_network_edge_data(
-        self, edges: list[EdgePair], idx_map: dict[Any, int]
-    ) -> tuple[list[float], list[LineString]]:
-        """
-        Compute weights and geometries for network edges.
-
-        When network distances are enabled, each graph edge must follow the
-        auxiliary network, so we map sample points to their closest network
-        nodes and trace the shortest paths.
-
-        Parameters
-        ----------
-        edges : list[EdgePair]
-            List of edges to compute data for.
-        idx_map : dict[Any, int]
-            Mapping from node ID to index in coords array.
-
-        Returns
-        -------
-        tuple[list[float], list[LineString]]
-            Tuple containing lists of weights and geometries.
-        """
-        assert self.metric.network_gdf is not None
-        assert self.coords is not None
-        assert self.node_ids is not None
-
-        snapped = self.metric._snap_to_network(self.coords)
-        nearest = {self.node_ids[i]: s for i, s in enumerate(snapped)}
-        selected = self.metric._selected_paths
-
-        # Group edges by snapped source node so co-located sources share a Dijkstra
-        edges_by_src_nn: dict[Any, list[int]] = {}
-        for i, (u, _v) in enumerate(edges):
-            edges_by_src_nn.setdefault(nearest[u], []).append(i)
-
-        weights = [0.0] * len(edges)
-        geoms = [LineString()] * len(edges)
-
-        # Search only from sources with at least one path not selected earlier.
-        paths: dict[EdgePair, tuple[float, LineString | None]] = {}
-        sources = [
-            src_nn
-            for src_nn, indices in edges_by_src_nn.items()
-            if any((src_nn, nearest[edges[i][1]]) not in selected for i in indices)
-        ]
-        searches = self.metric._network_searches(sources, [], self.network_cutoff)
-        for search, _row in searches:
-            src_nn = search.source
-            targets = list(
-                dict.fromkeys(
-                    nearest[edges[i][1]]
-                    for i in edges_by_src_nn[src_nn]
-                    if (src_nn, nearest[edges[i][1]]) not in selected
-                )
-            )
-            for dst_nn, path in zip(targets, search.paths(targets), strict=True):
-                paths[src_nn, dst_nn] = (
-                    search.distance(dst_nn),
-                    self.metric._path_geometry(path),
-                )
-
-        for src_nn, indices in edges_by_src_nn.items():
-            for i in indices:
-                u, v = edges[i]
-                dst_nn = nearest[v]
-                cached = selected.get((src_nn, dst_nn))
-                distance, geometry = cached if cached is not None else paths[src_nn, dst_nn]
-                weights[i] = distance
-                geoms[i] = (
-                    geometry
-                    if geometry is not None
-                    else LineString([self.coords[idx_map[u]], self.coords[idx_map[v]]])
-                )
-
-        return weights, geoms
+        edges = list(dict.fromkeys(edges))
+        weights, geoms = self.metric.edge_data(self.coords, self.node_ids, edges, network_cutoff)
+        self.G.add_edges_from(
+            (u, v, {"weight": weight, "geometry": geometry})
+            for (u, v), weight, geometry in zip(edges, weights, geoms, strict=True)
+        )
 
     def to_output(
         self, as_nx: bool, *, duplicate_edges: bool = False
@@ -764,9 +726,6 @@ def knn_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) <= 1 or k <= 0:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -888,9 +847,6 @@ def delaunay_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 3:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -976,29 +932,10 @@ def gabriel_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
-    n_points = len(builder.coords)
-    if n_points < 2:
-        return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
-
-    # Candidate edges
-    delaunay_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
-
-    # Gabriel filtering
-    kept_edges = []
-    coords = builder.coords
-    tree = cKDTree(coords)
-
-    for i, j in delaunay_edges:
-        candidates = _nearby_edge_points(tree, coords, i, j)
-        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
-        if not np.any(dots < 0.0):
-            kept_edges.append((builder.node_ids[i], builder.node_ids[j]))
-
-    builder.add_edges(kept_edges)
+    builder.add_edges(
+        [(builder.node_ids[i], builder.node_ids[j]) for i, j, _ in _gabriel_pairs(builder.coords)]
+    )
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
 
@@ -1022,6 +959,37 @@ def _delaunay_pairs(coords: npt.NDArray[np.floating]) -> list[tuple[int, int]]:
     corners = Delaunay(coords).simplices[:, [[0, 1], [0, 2], [1, 2]]]
     pairs = np.unique(np.sort(corners.reshape(-1, 2), axis=1), axis=0)
     return [(int(i), int(j)) for i, j in pairs]
+
+
+def _gabriel_pairs(
+    coords: npt.NDArray[np.floating],
+) -> Iterator[tuple[int, int, npt.NDArray[np.floating]]]:
+    """
+    Yield the Gabriel edges with the points near each of them.
+
+    Candidate edges come from the Delaunay triangulation, in its order, and
+    are kept when no point lies inside the disk spanned by their endpoints.
+
+    Parameters
+    ----------
+    coords : numpy.ndarray
+        Input point coordinates. Fewer than two points yield no edges.
+
+    Yields
+    ------
+    tuple[int, int, numpy.ndarray]
+        Endpoint positions and the coordinates returned by
+        :func:`_nearby_edge_points`.
+    """
+    if len(coords) < 2:
+        return
+    delaunay_edges = [(0, 1)] if len(coords) == 2 else _delaunay_pairs(coords)
+    tree = cKDTree(coords)
+    for i, j in delaunay_edges:
+        candidates = _nearby_edge_points(tree, coords, i, j)
+        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
+        if not np.any(dots < 0.0):
+            yield i, j, candidates
 
 
 def _nearby_edge_points(
@@ -1132,25 +1100,11 @@ def relative_neighborhood_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
-
-    n_points = len(builder.coords)
-    if n_points < 2:
-        return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
-
-    cand_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
 
     kept_edges = []
     coords = builder.coords
-    tree = cKDTree(coords)
-
-    for i, j in cand_edges:
-        candidates = _nearby_edge_points(tree, coords, i, j)
-        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
-        if np.any(dots < 0.0):
-            continue
+    # Every relative neighbour is also a Gabriel neighbour.
+    for i, j, candidates in _gabriel_pairs(coords):
         dij2 = np.dot(coords[i] - coords[j], coords[i] - coords[j])
         threshold = dij2 - np.finfo(float).eps * max(dij2, 1.0) * 64.0
         di2 = np.sum((candidates - coords[i]) ** 2, axis=1) < threshold
@@ -1253,9 +1207,6 @@ def euclidean_minimum_spanning_tree(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     n_points = len(builder.coords)
     if n_points < 2:
@@ -1290,8 +1241,6 @@ def _add_minimum_spanning_edges(builder: GraphBuilder, edges: list[EdgePair]) ->
     edges : list[tuple]
         Unique candidate edges; their order decides between equal weights.
     """
-    assert builder.node_ids is not None
-    assert builder.coords is not None
     if not builder.gdf.index.is_unique or not np.isfinite(builder.coords).all():
         # Duplicate IDs collapse candidate orientations in NetworkX. Preserve
         # that behaviour and its non-finite weight validation on unusual inputs.
@@ -1471,9 +1420,6 @@ def fixed_radius_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 2:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -1501,8 +1447,7 @@ def fixed_radius_graph(
             if i < j
         ]
 
-    builder.network_cutoff = radius
-    builder.add_edges(edges)
+    builder.add_edges(edges, network_cutoff=radius)
     builder.G.graph["radius"] = radius
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
@@ -1620,9 +1565,6 @@ def waxman_graph(
     rng = np.random.default_rng(seed)
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 2:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -2359,8 +2301,7 @@ def contiguity_graph(
         nodes_gdf = nodes_gdf.set_geometry("geometry")
 
     # Build graph using GraphBuilder
-    builder = GraphBuilder(nodes_gdf, metric)
-    builder.prepare_nodes(None if set_point_nodes else node_geom)
+    builder = GraphBuilder(nodes_gdf, metric, None if set_point_nodes else node_geom)
 
     # Convert edges from indices to node IDs
     # _generate_contiguity_edges returns indices (from gdf.index)
@@ -2528,13 +2469,9 @@ def _directed_graph_gdf(
     dst_map = dict(zip(context.dst_ids, context.unique_dst_ids, strict=False))
     namespaced_edges = [(src_map[u], dst_map[v]) for u, v in context.edges]
 
-    # Construct a dummy builder to use its _compute_edge_data
-    dummy_builder = GraphBuilder(context.src_gdf, context.metric)
-    dummy_builder.coords = combined_coords
-    dummy_builder.node_ids = combined_ids
-    dummy_builder.network_cutoff = context.network_cutoff
-
-    weights, geoms = dummy_builder._compute_edge_data(namespaced_edges)
+    weights, geoms = context.metric.edge_data(
+        combined_coords, combined_ids, namespaced_edges, context.network_cutoff
+    )
 
     edges_gdf = gpd.GeoDataFrame(
         {"weight": weights},
@@ -2578,16 +2515,14 @@ def _directed_graph_nx(context: DirectedGraphContext) -> nx.Graph:
     networkx.Graph
         Directed NetworkX graph with node metadata and geometry-aware edges.
     """
-    src_builder = GraphBuilder(context.src_gdf, context.metric, directed=True)
-    src_builder.prepare_nodes()
-    dst_builder = GraphBuilder(context.dst_gdf, context.metric, directed=True)
-    dst_builder.prepare_nodes()
+    src_G = GraphBuilder(context.src_gdf, context.metric).G
+    dst_G = GraphBuilder(context.dst_gdf, context.metric).G
 
     src_relabel = dict(zip(context.src_ids, context.unique_src_ids, strict=False))
     dst_relabel = dict(zip(context.dst_ids, context.unique_dst_ids, strict=False))
 
-    src_G = nx.relabel_nodes(src_builder.G, src_relabel, copy=False)
-    dst_G = nx.relabel_nodes(dst_builder.G, dst_relabel, copy=False)
+    nx.relabel_nodes(src_G, src_relabel, copy=False)
+    nx.relabel_nodes(dst_G, dst_relabel, copy=False)
 
     nx.set_node_attributes(
         src_G, dict(zip(context.unique_src_ids, context.src_ids, strict=False)), "_original_index"
@@ -2598,21 +2533,21 @@ def _directed_graph_nx(context: DirectedGraphContext) -> nx.Graph:
     )
     nx.set_node_attributes(dst_G, "dst", "node_type")
 
-    G = nx.compose(src_G, dst_G)
+    G = nx.DiGraph(nx.compose(src_G, dst_G))
 
     relabeled_edges = [(src_relabel[u], dst_relabel[v]) for u, v in context.edges]
 
-    # Compute edge data
-    combined_coords = np.vstack([context.src_coords, context.dst_coords])
-    combined_ids = context.unique_src_ids + context.unique_dst_ids
-
-    dummy_builder = GraphBuilder(context.src_gdf, context.metric)
-    dummy_builder.coords = combined_coords
-    dummy_builder.node_ids = combined_ids
-    dummy_builder.network_cutoff = context.network_cutoff
-    dummy_builder.G = G
-
-    dummy_builder.add_edges(relabeled_edges)
+    if relabeled_edges:
+        weights, geoms = context.metric.edge_data(
+            np.vstack([context.src_coords, context.dst_coords]),
+            context.unique_src_ids + context.unique_dst_ids,
+            relabeled_edges,
+            context.network_cutoff,
+        )
+        G.add_edges_from(
+            (u, v, {"weight": weight, "geometry": geometry})
+            for (u, v), weight, geometry in zip(relabeled_edges, weights, geoms, strict=True)
+        )
 
     orig_edge_index = {
         (u, v): (G.nodes[u]["_original_index"], G.nodes[v]["_original_index"]) for u, v in G.edges()
@@ -2769,8 +2704,8 @@ def _edges_gdf_from_pairs(
     """
     Build an edges GeoDataFrame from ``(polygon_id, point_id)`` pairs.
 
-    The function reuses :class:`GraphBuilder` to guarantee consistent weight
-    and geometry calculations regardless of the metric configuration.
+    The function reuses :meth:`DistanceMetric.edge_data` to guarantee consistent
+    weight and geometry calculations regardless of the metric configuration.
 
     Parameters
     ----------
@@ -2807,18 +2742,15 @@ def _edges_gdf_from_pairs(
     pt_nodes.index = pt_index
     temp_nodes = pd.concat([poly_nodes, pt_nodes])
 
-    builder = GraphBuilder(temp_nodes, metric, directed=True)
     validate_gdf(nodes_gdf=temp_nodes)
-    metric.validate(temp_nodes.crs)
     centroids = temp_nodes.geometry.centroid
-    builder.coords = np.column_stack([centroids.x, centroids.y])
-    builder.node_ids = list(temp_nodes.index)
+    coords = np.column_stack([centroids.x, centroids.y])
     grouped: dict[Any, dict[Any, None]] = {}
     for u, v in pairs:
         grouped.setdefault(u, {})[v] = None
     ordered = [(u, v) for u in dict.fromkeys(polygons_gdf.index) for v in grouped.get(u, {})]
     namespaced = [(("poly", u), ("pt", v)) for u, v in ordered]
-    weights, geometries = builder._compute_edge_data(namespaced)
+    weights, geometries = metric.edge_data(coords, list(temp_nodes.index), namespaced)
     return gpd.GeoDataFrame(
         {"weight": weights},
         geometry=geometries,
