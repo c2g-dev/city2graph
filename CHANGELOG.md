@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Fixed `add_metapaths_by_weight()` for NetworkX input with GeoDataFrame output: new edges were labelled with internal node ids, which gave wrong node pairs and geometries for integer ids and a `KeyError` for other ids. The function also no longer modifies the graph or edge dictionary passed to it, and respects `as_nx` when no edges can be added.
 
 ### Documentation
 
