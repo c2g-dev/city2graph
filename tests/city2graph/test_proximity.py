@@ -913,6 +913,13 @@ class TestContiguityGraph:
         assert nodes.empty
         assert edges.empty
 
+    def test_contiguity_duplicate_edges_without_neighbours(self) -> None:
+        """Separate polygons with duplicate_edges=True give nodes without edges."""
+        polygons = gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1), box(5, 5, 6, 6)], crs="EPSG:3857")
+        nodes, edges = contiguity_graph(polygons, duplicate_edges=True)
+        assert len(nodes) == 2
+        assert edges.empty
+
     @pytest.mark.parametrize(("use_cost", "expected"), [(False, 1.0), (True, 7.0)])
     def test_contiguity_network_weight(self, use_cost: bool, expected: float) -> None:
         """Adjacent cells use the connecting road's geometry and cost."""
@@ -1054,6 +1061,33 @@ class TestGroupNodes:
         edges = layers[key]
         assert sorted(edges.index) == [("A", pid) for pid in point_ids]
         assert {"weight", "geometry"} <= set(edges.columns)
+
+    @pytest.mark.parametrize("as_nx", [False, True])
+    @pytest.mark.parametrize("names", [None, ["zone", "block"]])
+    def test_multiindex_layers_keep_their_ids(self, names: list[str] | None, as_nx: bool) -> None:
+        """Layers may use a MultiIndex, also when its names match attribute columns."""
+        polygon_ids = pd.MultiIndex.from_tuples([("a", 1), ("b", 1)], names=names)
+        point_ids = pd.MultiIndex.from_tuples([("p", 7), ("q", 8), ("r", 9)], names=names)
+        polygons = gpd.GeoDataFrame(
+            {"zone": [1, 2]},
+            geometry=[box(0, 0, 10, 10), box(20, 0, 30, 10)],
+            index=polygon_ids,
+            crs="EPSG:3857",
+        )
+        points = gpd.GeoDataFrame(
+            {"index_right": [1, 2, 3]},
+            geometry=[Point(22, 3), Point(1, 1), Point(50, 50)],
+            index=point_ids,
+            crs="EPSG:3857",
+        )
+
+        result = group_nodes(polygons, points, as_nx=as_nx)
+
+        _, edges = nx_to_gdf(result) if isinstance(result, nx.Graph) else result
+        assert edges["polygon", "covers", "point"].index.tolist() == [
+            (("a", 1), ("q", 8)),
+            (("b", 1), ("p", 7)),
+        ]
 
     @pytest.mark.parametrize("empty_layer", ["point", "polygon"])
     def test_empty_membership_preserves_both_layers(self, empty_layer: str) -> None:
@@ -1705,7 +1739,7 @@ def test_network_proximity_preserves_curved_path_geometry(
     assert nearby.empty
 
 
-@pytest.mark.parametrize(
+each_point_generator = pytest.mark.parametrize(
     "build",
     [
         lambda gdf, **kw: knn_graph(gdf, k=2, **kw),
@@ -1718,6 +1752,20 @@ def test_network_proximity_preserves_curved_path_geometry(
     ],
     ids=["knn", "delaunay", "gabriel", "rng", "emst", "fixed_radius", "waxman"],
 )
+
+
+@each_point_generator
+def test_duplicate_edges_accepts_graphs_without_edges(
+    small_points: gpd.GeoDataFrame,
+    build: Callable[..., tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]],
+) -> None:
+    """duplicate_edges=True returns the node of a single point and no edges."""
+    nodes, edges = build(small_points.iloc[:1], duplicate_edges=True)
+    assert len(nodes) == 1
+    assert edges.empty
+
+
+@each_point_generator
 def test_duplicate_edges_adds_reverse_rows(
     small_points: gpd.GeoDataFrame,
     build: Callable[..., tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]],

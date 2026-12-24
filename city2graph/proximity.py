@@ -626,7 +626,8 @@ class GraphBuilder:
         if as_nx:
             return self.G
         nodes, edges = nx_to_gdf(self.G, nodes=True, edges=True)
-        if duplicate_edges:
+        # A graph without edges has no index levels to reverse.
+        if duplicate_edges and self.G.number_of_edges():
             edges = symmetrize_edges(edges)
         return nodes, edges
 
@@ -2769,8 +2770,8 @@ def _containment_pairs(
     """
     Return ``(polygon_id, point_id)`` pairs using a robust spatial join.
 
-    The extra handling preserves stable indices even when GeoDataFrames have
-    custom names or when ``geopandas.sjoin`` introduces helper columns.
+    Only the geometries are joined, by polygon position, so the names of the
+    attribute columns and index levels do not matter.
 
     Parameters
     ----------
@@ -2787,22 +2788,12 @@ def _containment_pairs(
         Matched polygon/point index pairs.
     """
     predicate_lc = (predicate or "covered_by").lower()
-    id_col = polygons_gdf.index.name or "index"
-    polys = polygons_gdf.reset_index()
+    points = gpd.GeoDataFrame(geometry=points_gdf.geometry)
+    polygons = gpd.GeoDataFrame(geometry=polygons_gdf.geometry.reset_index(drop=True))
 
-    joined = gpd.sjoin(points_gdf, polys, how="inner", predicate=predicate_lc)
-    if joined.empty:
-        return []
-
-    poly_ids_series = (
-        polys.loc[joined["index_right"], id_col]
-        if "index_right" in joined.columns
-        else joined[id_col]
-    )
-
-    point_ids = joined.index.to_list()
-    poly_ids = poly_ids_series.to_list()
-    return list(zip(poly_ids, point_ids, strict=False))
+    joined = gpd.sjoin(points, polygons, how="inner", predicate=predicate_lc)
+    polygon_ids = polygons_gdf.index[joined["index_right"]]
+    return list(zip(polygon_ids.to_list(), joined.index.to_list(), strict=True))
 
 
 def _validate_contiguity_input(gdf: gpd.GeoDataFrame, contiguity: str) -> None:
