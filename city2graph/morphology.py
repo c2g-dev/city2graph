@@ -55,7 +55,6 @@ from .base import compute_center_node_distances
 from .proximity import contiguity_graph
 from .utils import create_tessellation
 from .utils import dual_graph
-from .utils import filter_graph_by_distance
 from .utils import gdf_to_nx
 from .utils import nx_to_gdf
 from .utils import symmetrize_edges
@@ -546,9 +545,9 @@ class _MorphologyContext(typing.NamedTuple):
     tessellation_fallback: bool
     tessellation_n_jobs: int
     field: _ReachabilityField | None
-    segment_graph: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame] | None = None
-    buffer_graph: nx.Graph | None = None
-    buffer_distances: dict[typing.Hashable, float] | None = None
+    segment_graph: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]
+    buffer_graph: nx.Graph | None
+    buffer_distances: dict[typing.Hashable, float] | None
 
 
 def _prepare_morphology(  # noqa: PLR0913
@@ -831,17 +830,15 @@ def _segments_for_distance(
         ``(segments_filtered, segments_buffer)`` where the buffer already
         includes the barrier-only context segments.
     """
-    # Reuse the segment graph derived once in _prepare_morphology; fall back
-    # for contexts constructed without one.
-    segment_graph = context.segment_graph
-    if segment_graph is None:
-        segment_graph = typing.cast(
-            "tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]",
-            segments_to_graph(context.segments),
-        )
-    segment_nodes, segment_edges = segment_graph
+    _, segment_edges = context.segment_graph
 
-    if context.center_point is None or distance is None or context.segments.empty:
+    # The buffer graph is absent without a centre, a distance or any segment.
+    if (
+        context.center_point is None
+        or distance is None
+        or context.buffer_graph is None
+        or context.buffer_distances is None
+    ):
         segments_filtered = segment_edges
         segments_buffer = segment_edges
     else:
@@ -857,16 +854,9 @@ def _segments_for_distance(
         buffer_radius = (
             distance if math.isinf(context.clipping_buffer) else distance + context.clipping_buffer
         )
-        if context.buffer_graph is not None and context.buffer_distances is not None:
-            segments_buffer_graph = build_reachable_subgraph(
-                context.buffer_graph, context.buffer_distances, buffer_radius
-            )
-        else:
-            segments_buffer_graph = filter_graph_by_distance(
-                gdf_to_nx(nodes=segment_nodes, edges=segment_edges),
-                context.center_point,
-                buffer_radius,
-            )
+        segments_buffer_graph = build_reachable_subgraph(
+            context.buffer_graph, context.buffer_distances, buffer_radius
+        )
         segments_buffer = nx_to_gdf(segments_buffer_graph, nodes=False, edges=True)
 
     segments_buffer = _append_barrier_context_segments(
