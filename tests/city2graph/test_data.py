@@ -2,6 +2,7 @@
 
 import subprocess
 from pathlib import Path
+from typing import Any
 from typing import BinaryIO
 from typing import cast
 from unittest.mock import Mock
@@ -302,6 +303,7 @@ class TestLoadOvertureData:
         assert clipped_gdf.to_file.call_args.kwargs == {"driver": "GeoJSON"}
         mock_subprocess.assert_called_once()
 
+    @pytest.mark.parametrize("options", [{}, {"keep_outer_neighbors": True}])
     @patch("city2graph.data.subprocess.run")
     @patch("city2graph.data.gpd.read_file")
     @patch("city2graph.data.clip_graph")
@@ -313,6 +315,7 @@ class TestLoadOvertureData:
         mock_read_file: Mock,
         mock_subprocess: Mock,
         test_polygon: Polygon,
+        options: dict[str, bool],
     ) -> None:
         """Segment clipping should use clip_graph instead of geometric clipping."""
         segment_gdf = gpd.GeoDataFrame(
@@ -325,9 +328,11 @@ class TestLoadOvertureData:
         mock_read_file.return_value = segment_gdf
         mock_clip_graph.return_value = clipped_gdf
 
-        result = load_overture_data(test_polygon, types=["segment"])
+        result = load_overture_data(test_polygon, types=["segment"], **cast("Any", options))
 
         mock_clip_graph.assert_called_once()
+        keep_outer_neighbors = mock_clip_graph.call_args.kwargs["keep_outer_neighbors"]
+        assert keep_outer_neighbors is options.get("keep_outer_neighbors", False)
         mock_subprocess.assert_called_once()
         assert result["segment"].equals(clipped_gdf)
 
@@ -371,6 +376,12 @@ class TestLoadOvertureData:
         geocode.assert_not_called()
         download.assert_not_called()
         assert not output.exists()
+
+    def test_unknown_keyword(self, test_bbox: list[float]) -> None:
+        """A misspelt option must not be ignored."""
+        misspelt: dict[str, Any] = {"keep_outer_neighbours": True}
+        with pytest.raises(TypeError, match="keep_outer_neighbours"):
+            load_overture_data(test_bbox, types=["segment"], **misspelt)
 
     def test_invalid_types(self, test_bbox: list[float]) -> None:
         """Test that invalid types raise ValueError."""
