@@ -307,11 +307,8 @@ def morphological_graph(  # noqa: PLR0913, PLR0917
     """
     as_nx = resolve_as_nx(as_nx)
 
-    context = _prepare_morphology(
-        buildings_gdf,
-        segments_gdf,
-        center_point,
-        has_distance=distance is not None,
+    options = _MorphologyOptions(
+        center_point=center_point,
         clipping_buffer=clipping_buffer,
         extent_buffer=extent_buffer,
         limit=limit,
@@ -326,6 +323,9 @@ def morphological_graph(  # noqa: PLR0913, PLR0917
         non_movement_barrier_col=non_movement_barrier_col,
         tessellation_fallback=tessellation_fallback,
         tessellation_n_jobs=tessellation_n_jobs,
+    )
+    context = _prepare_morphology(
+        buildings_gdf, segments_gdf, options, has_distance=distance is not None
     )
     return _graph_for_distance(context, distance)
 
@@ -431,11 +431,8 @@ def morphological_graphs(  # noqa: PLR0913, PLR0917
         msg = "distances must contain at least one value"
         raise ValueError(msg)
 
-    context = _prepare_morphology(
-        buildings_gdf,
-        segments_gdf,
-        center_point,
-        has_distance=True,
+    options = _MorphologyOptions(
+        center_point=center_point,
         clipping_buffer=clipping_buffer,
         extent_buffer=extent_buffer,
         limit=limit,
@@ -451,6 +448,7 @@ def morphological_graphs(  # noqa: PLR0913, PLR0917
         tessellation_fallback=tessellation_fallback,
         tessellation_n_jobs=tessellation_n_jobs,
     )
+    context = _prepare_morphology(buildings_gdf, segments_gdf, options, has_distance=True)
 
     # Build the expensive enclosed tessellation once from the context of the
     # largest distance; each distance then only re-runs the cheap filters. When
@@ -458,10 +456,8 @@ def morphological_graphs(  # noqa: PLR0913, PLR0917
     # on their own, preserving the single-distance behaviour.
     _, context_segments = _segments_for_distance(context, max(distance_values))
     base_tessellation = _create_enclosed_tessellation(
-        context.buildings,
-        _prepare_barriers(context_segments, context.primary_barrier_col),
-        limit=context.limit,
-        n_jobs=context.tessellation_n_jobs,
+        context,
+        _prepare_barriers(context_segments, context.options.primary_barrier_col),
         suppress_empty_error=True,
         needed_enclosures=partial(
             _enclosures_within_reach, context=context, distance=max(distance_values)
@@ -473,30 +469,15 @@ def morphological_graphs(  # noqa: PLR0913, PLR0917
     }
 
 
-class _MorphologyContext(typing.NamedTuple):
+class _MorphologyOptions(typing.NamedTuple):
     """
-    Validated inputs and options shared by the per-distance pipeline.
+    User options of the morphological graph functions.
 
-    Produced once by :func:`_prepare_morphology` and threaded through the
-    per-distance helpers, so the pipeline receives one object instead of a
-    long argument list. ``buildings`` and ``segments`` are the validated,
-    CRS-aligned layers (movement ids assigned, barrier-only rows split out
-    into ``barrier_segments``) and ``field`` is the shared single-source
-    reachability cost field, or ``None`` when no distance budget applies.
-    The remaining attributes mirror the options of
-    :func:`morphological_graph`.
-
-    All frames held by the context are shared across per-distance runs and are
-    read-only: helpers must copy before writing to them. ``buildings`` may
-    alias the caller's GeoDataFrame and must never be mutated.
-    ``segment_graph`` holds the ``(nodes, edges)`` graph derived from
-    ``segments`` once, so per-distance helpers do not rebuild it.
+    Built once by :func:`morphological_graph` or :func:`morphological_graphs`,
+    whose docstrings describe each option, and passed on unchanged.
     """
 
-    buildings: gpd.GeoDataFrame
-    segments: gpd.GeoDataFrame
-    barrier_segments: gpd.GeoDataFrame | None
-    center_point: gpd.GeoSeries | gpd.GeoDataFrame | Point | None
+    center_point: gpd.GeoSeries | gpd.GeoDataFrame | None
     clipping_buffer: float
     extent_buffer: float
     limit: gpd.GeoDataFrame | gpd.GeoSeries | BaseGeometry | None
@@ -508,34 +489,45 @@ class _MorphologyContext(typing.NamedTuple):
     include_unenclosed_buildings: bool
     as_nx: bool
     duplicate_edges: bool
+    non_movement_barrier_col: str | None
     tessellation_fallback: bool
     tessellation_n_jobs: int
+
+
+class _MorphologyContext(typing.NamedTuple):
+    """
+    User options and prepared data shared by the per-distance pipeline.
+
+    Produced once by :func:`_prepare_morphology` and threaded through the
+    per-distance helpers, so the pipeline receives one object instead of a
+    long argument list. ``buildings`` and ``segments`` are the validated,
+    CRS-aligned layers (movement ids assigned, barrier-only rows split out
+    into ``barrier_segments``) and ``field`` is the shared single-source
+    reachability cost field, or ``None`` when no distance budget applies.
+
+    All frames held by the context are shared across per-distance runs and are
+    read-only: helpers must copy before writing to them. ``buildings`` may
+    alias the caller's GeoDataFrame and must never be mutated.
+    ``segment_graph`` holds the ``(nodes, edges)`` graph derived from
+    ``segments`` once, so per-distance helpers do not rebuild it.
+    """
+
+    options: _MorphologyOptions
+    buildings: gpd.GeoDataFrame
+    segments: gpd.GeoDataFrame
+    barrier_segments: gpd.GeoDataFrame | None
     field: _ReachabilityField | None
     segment_graph: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]
     buffer_graph: nx.Graph | None
     buffer_distances: dict[typing.Hashable, float] | None
 
 
-def _prepare_morphology(  # noqa: PLR0913
+def _prepare_morphology(
     buildings_gdf: gpd.GeoDataFrame,
     segments_gdf: gpd.GeoDataFrame,
-    center_point: gpd.GeoSeries | gpd.GeoDataFrame | None,
+    options: _MorphologyOptions,
     *,
     has_distance: bool,
-    clipping_buffer: float,
-    extent_buffer: float,
-    limit: gpd.GeoDataFrame | gpd.GeoSeries | BaseGeometry | None,
-    primary_barrier_col: str | None,
-    contiguity: str,
-    keep_buildings: bool,
-    keep_segments: bool,
-    tolerance: float,
-    include_unenclosed_buildings: bool,
-    as_nx: bool,
-    duplicate_edges: bool,
-    non_movement_barrier_col: str | None,
-    tessellation_fallback: bool,
-    tessellation_n_jobs: int,
 ) -> _MorphologyContext:
     """
     Validate the raw inputs and bundle them into a shared context.
@@ -552,39 +544,11 @@ def _prepare_morphology(  # noqa: PLR0913
         GeoDataFrame containing building polygons.
     segments_gdf : geopandas.GeoDataFrame
         GeoDataFrame containing street segments.
-    center_point : geopandas.GeoSeries or geopandas.GeoDataFrame or None
-        Center point(s) for spatial filtering.
+    options : _MorphologyOptions
+        User options, validated here.
     has_distance : bool
         Whether a network-distance budget will be applied; together with
-        ``center_point`` this decides if the reachability field is computed.
-    clipping_buffer : float
-        See :func:`morphological_graph`.
-    extent_buffer : float
-        See :func:`morphological_graph`.
-    limit : geopandas.GeoDataFrame, geopandas.GeoSeries, shapely geometry, or None
-        See :func:`morphological_graph`.
-    primary_barrier_col : str or None
-        See :func:`morphological_graph`.
-    contiguity : str
-        See :func:`morphological_graph`.
-    keep_buildings : bool
-        See :func:`morphological_graph`.
-    keep_segments : bool
-        See :func:`morphological_graph`.
-    tolerance : float
-        See :func:`morphological_graph`.
-    include_unenclosed_buildings : bool
-        See :func:`morphological_graph`.
-    as_nx : bool
-        See :func:`morphological_graph`.
-    duplicate_edges : bool
-        See :func:`morphological_graph`.
-    non_movement_barrier_col : str or None
-        See :func:`morphological_graph`.
-    tessellation_fallback : bool
-        See :func:`morphological_graph`.
-    tessellation_n_jobs : int
-        See :func:`morphological_graph`.
+        ``options.center_point`` this decides if the reachability field is computed.
 
     Returns
     -------
@@ -598,17 +562,17 @@ def _prepare_morphology(  # noqa: PLR0913
     ValueError
         If any option is invalid (see :func:`morphological_graph`).
     """
-    validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(options.duplicate_edges, options.as_nx)
     _validate_input_gdfs(buildings_gdf, segments_gdf)
 
-    validate_contiguity(contiguity)
-    if clipping_buffer < 0:
+    validate_contiguity(options.contiguity)
+    if options.clipping_buffer < 0:
         msg = "clipping_buffer cannot be negative."
         raise ValueError(msg)
-    if extent_buffer < 0:
+    if options.extent_buffer < 0:
         msg = "extent_buffer cannot be negative."
         raise ValueError(msg)
-    if clipping_buffer < extent_buffer:
+    if options.clipping_buffer < options.extent_buffer:
         msg = "clipping_buffer must be greater than or equal to extent_buffer."
         raise ValueError(msg)
 
@@ -626,12 +590,12 @@ def _prepare_morphology(  # noqa: PLR0913
     # object-dtype columns have no CRS metadata after the source frame changes CRS.
     barrier_geometry = None
     if (
-        primary_barrier_col
-        and primary_barrier_col in segments_gdf.columns
-        and primary_barrier_col != segments_gdf.geometry.name
+        options.primary_barrier_col
+        and options.primary_barrier_col in segments_gdf.columns
+        and options.primary_barrier_col != segments_gdf.geometry.name
     ):
         barrier_geometry = _barrier_geometry_in_crs(
-            segments_gdf[primary_barrier_col], segments_gdf.crs, buildings_gdf.crs
+            segments_gdf[options.primary_barrier_col], segments_gdf.crs, buildings_gdf.crs
         )
 
     # Ensure CRS consistency between buildings and segments
@@ -644,12 +608,13 @@ def _prepare_morphology(  # noqa: PLR0913
     # works on this owned frame.
     segments_gdf = segments_gdf.copy()
     if barrier_geometry is not None:
-        segments_gdf[primary_barrier_col] = barrier_geometry
+        segments_gdf[options.primary_barrier_col] = barrier_geometry
     segments_gdf[_MOVEMENT_ID_COL] = segments_gdf.index
 
     # Split out barrier-only segments so they shape the tessellation barriers
     # without ever becoming movement nodes or entering the reachability network.
     barrier_segments = None
+    non_movement_barrier_col = options.non_movement_barrier_col
     if non_movement_barrier_col and non_movement_barrier_col in segments_gdf.columns:
         barrier_mask = segments_gdf[non_movement_barrier_col].fillna(value=False).astype(bool)
         barrier_segments = segments_gdf.loc[barrier_mask]
@@ -666,35 +631,22 @@ def _prepare_morphology(  # noqa: PLR0913
     # that streets, buildings and cells are all judged against the same metric on the
     # same network.
     field: _ReachabilityField | None = None
-    if center_point is not None and has_distance and not segments_gdf.empty:
-        field = _network_reachability_field(segment_graph[1], center_point)
+    if options.center_point is not None and has_distance and not segments_gdf.empty:
+        field = _network_reachability_field(segment_graph[1], options.center_point)
 
     buffer_graph = None
     buffer_distances = None
-    if center_point is not None and has_distance and not segments_gdf.empty:
+    if options.center_point is not None and has_distance and not segments_gdf.empty:
         buffer_graph = gdf_to_nx(nodes=segment_graph[0], edges=segment_graph[1])
         buffer_distances = compute_center_node_distances(
-            buffer_graph, center_point=center_point, edge_attr="length", cutoff=math.inf
+            buffer_graph, center_point=options.center_point, edge_attr="length", cutoff=math.inf
         )
 
     return _MorphologyContext(
+        options=options,
         buildings=buildings_gdf,
         segments=segments_gdf,
         barrier_segments=barrier_segments,
-        center_point=center_point,
-        clipping_buffer=clipping_buffer,
-        extent_buffer=extent_buffer,
-        limit=limit,
-        primary_barrier_col=primary_barrier_col,
-        contiguity=contiguity,
-        keep_buildings=keep_buildings,
-        keep_segments=keep_segments,
-        tolerance=tolerance,
-        include_unenclosed_buildings=include_unenclosed_buildings,
-        as_nx=as_nx,
-        duplicate_edges=duplicate_edges,
-        tessellation_fallback=tessellation_fallback,
-        tessellation_n_jobs=tessellation_n_jobs,
         field=field,
         segment_graph=segment_graph,
         buffer_graph=buffer_graph,
@@ -728,7 +680,7 @@ def _graph_for_distance(
     -------
     tuple[dict[str, geopandas.GeoDataFrame], dict[tuple[str, str, str], geopandas.GeoDataFrame]] | networkx.Graph
         The ``(nodes, edges)`` dictionaries, or a NetworkX graph when
-        ``context.as_nx`` is True.
+        ``context.options.as_nx`` is True.
     """
     segments_filtered, segments_buffer = _segments_for_distance(context, distance)
 
@@ -742,7 +694,7 @@ def _graph_for_distance(
 
     # When a reachability budget is applied, prune place cells that face no
     # retained street so the induced subgraph contains no isolated place nodes.
-    drop_isolated_place = context.center_point is not None and distance is not None
+    drop_isolated_place = context.options.center_point is not None and distance is not None
 
     nodes, edges = _build_morphological_layers(
         context,
@@ -751,7 +703,7 @@ def _graph_for_distance(
         drop_isolated_place=drop_isolated_place,
     )
 
-    if context.duplicate_edges:
+    if context.options.duplicate_edges:
         # Only same-node-type undirected edges can hold reverse rows; the
         # heterogeneous faced_to edges would mix id spaces across index levels.
         for edge_type in (
@@ -760,7 +712,7 @@ def _graph_for_distance(
         ):
             edges[edge_type] = symmetrize_edges(edges[edge_type])
 
-    return (nodes, edges) if not context.as_nx else gdf_to_nx(nodes, edges)
+    return (nodes, edges) if not context.options.as_nx else gdf_to_nx(nodes, edges)
 
 
 def _segments_for_distance(
@@ -794,7 +746,7 @@ def _segments_for_distance(
 
     # The buffer graph is absent without a centre, a distance or any segment.
     if (
-        context.center_point is None
+        context.options.center_point is None
         or distance is None
         or context.buffer_graph is None
         or context.buffer_distances is None
@@ -807,26 +759,21 @@ def _segments_for_distance(
         # metric on the same network.
         segments_filtered = _segments_within_network_distance(
             segment_edges,
-            context.center_point,
+            context.options.center_point,
             distance,
             field=context.field,
         )
         buffer_radius = (
-            distance if math.isinf(context.clipping_buffer) else distance + context.clipping_buffer
+            distance
+            if math.isinf(context.options.clipping_buffer)
+            else distance + context.options.clipping_buffer
         )
         segments_buffer_graph = build_reachable_subgraph(
             context.buffer_graph, context.buffer_distances, buffer_radius
         )
         segments_buffer = nx_to_gdf(segments_buffer_graph, nodes=False, edges=True)
 
-    segments_buffer = _append_barrier_context_segments(
-        segments_buffer,
-        context.barrier_segments,
-        context.center_point,
-        distance,
-        context.clipping_buffer,
-        context.primary_barrier_col,
-    )
+    segments_buffer = _append_barrier_context_segments(context, segments_buffer, distance)
     return segments_filtered, segments_buffer
 
 
@@ -860,21 +807,16 @@ def _enclosures_within_reach(
         Boolean array with one value per enclosure.
     """
     field = context.field
-    if field is None or math.isinf(context.extent_buffer):
+    if field is None or math.isinf(context.options.extent_buffer):
         return np.ones(len(enclosures), dtype=bool)
     reached = [edge[2] for edge in _edges_within_reach(field, distance)]
     hulls = shapely.convex_hull(np.asarray(enclosures.geometry))
     # One metre more than the limit leaves room for rounding.
     near, _ = STRtree(reached).query(
-        hulls, predicate="dwithin", distance=context.extent_buffer + 1.0
+        hulls, predicate="dwithin", distance=context.options.extent_buffer + 1.0
     )
     buildings = _filter_buildings_by_network_distance(
-        context.buildings,
-        context.segments,
-        context.center_point,
-        distance,
-        context.extent_buffer,
-        field=field,
+        context, context.buildings, context.segments, distance
     )
     touched, _ = buildings.sindex.query(enclosures.geometry, predicate="intersects")
     needed = np.zeros(len(enclosures), dtype=bool)
@@ -883,11 +825,9 @@ def _enclosures_within_reach(
 
 
 def _create_enclosed_tessellation(
-    buildings_gdf: gpd.GeoDataFrame,
+    context: _MorphologyContext,
     barriers: gpd.GeoDataFrame,
     *,
-    limit: gpd.GeoDataFrame | gpd.GeoSeries | BaseGeometry | None,
-    n_jobs: int,
     suppress_empty_error: bool,
     needed_enclosures: typing.Callable[[gpd.GeoDataFrame], np.ndarray] | None = None,
 ) -> gpd.GeoDataFrame | None:
@@ -900,15 +840,12 @@ def _create_enclosed_tessellation(
 
     Parameters
     ----------
-    buildings_gdf : geopandas.GeoDataFrame
-        GeoDataFrame containing building polygons.
+    context : _MorphologyContext
+        Validated inputs and options shared by the pipeline. The number of
+        parallel jobs is forwarded to `create_tessellation` only when not
+        ``-1`` (the default is left implicit).
     barriers : geopandas.GeoDataFrame
         Prepared barrier geometries; ignored when empty.
-    limit : geopandas.GeoDataFrame, geopandas.GeoSeries, shapely geometry, or None
-        Boundary passed to `create_tessellation` for enclosed tessellation.
-    n_jobs : int
-        Number of parallel jobs, forwarded to `create_tessellation` only when
-        not ``-1`` (the default is left implicit).
     suppress_empty_error : bool
         When True, the ``momepy`` error raised when nothing can be
         tessellated ("No objects to concatenate") is converted into a
@@ -928,15 +865,15 @@ def _create_enclosed_tessellation(
         tessellated and ``suppress_empty_error`` is True.
     """
     tessellation_kwargs = {}
-    if limit is not None:
-        tessellation_kwargs["limit"] = limit
-    if n_jobs != -1:
-        tessellation_kwargs["n_jobs"] = n_jobs
+    if context.options.limit is not None:
+        tessellation_kwargs["limit"] = context.options.limit
+    if context.options.tessellation_n_jobs != -1:
+        tessellation_kwargs["n_jobs"] = context.options.tessellation_n_jobs
     if needed_enclosures is not None and not barriers.empty:
         tessellation_kwargs["needed_enclosures"] = needed_enclosures
     try:
         return create_tessellation(
-            buildings_gdf,
+            context.buildings,
             primary_barriers=None if barriers.empty else barriers,  # Use barriers if available
             **tessellation_kwargs,
         )
@@ -2203,18 +2140,14 @@ def _create_and_filter_tessellation(
     geopandas.GeoDataFrame
         The created and filtered tessellation GeoDataFrame.
     """
-    barriers = _prepare_barriers(segments_buffer, context.primary_barrier_col)
+    barriers = _prepare_barriers(segments_buffer, context.options.primary_barrier_col)
     if base_tessellation is not None:
         # No copy: the rename below materialises the owned per-distance frame,
         # so the shared base tessellation is never written to.
         tessellation = base_tessellation
     else:
         tessellation = _create_enclosed_tessellation(
-            context.buildings,
-            barriers,
-            limit=context.limit,
-            n_jobs=context.tessellation_n_jobs,
-            suppress_empty_error=context.tessellation_fallback,
+            context, barriers, suppress_empty_error=context.options.tessellation_fallback
         )
         if tessellation is None:
             # The barriers enclose no area; with the fallback enabled, use
@@ -2235,15 +2168,10 @@ def _create_and_filter_tessellation(
     # Retention is judged solely against the reachable isochrone streets so that
     # cell/building acceptance and the faced_to edges share a single street set.
     eligible_buildings = _filter_buildings_by_network_distance(
-        context.buildings,
-        segments_filtered,
-        context.center_point,
-        distance,
-        context.extent_buffer,
-        field=context.field,
+        context, context.buildings, segments_filtered, distance
     )
 
-    if context.include_unenclosed_buildings and not barriers.empty:
+    if context.options.include_unenclosed_buildings and not barriers.empty:
         tessellation = _include_unenclosed_building_tessellation(
             tessellation,
             eligible_buildings,
@@ -2251,7 +2179,7 @@ def _create_and_filter_tessellation(
 
     # Determine max_distance for filtering tessellation adjacent to segments
     max_distance_for_adj_filter = (
-        distance + context.clipping_buffer if distance is not None else math.inf
+        distance + context.options.clipping_buffer if distance is not None else math.inf
     )
 
     tessellation = _filter_adjacent_tessellation(
@@ -2261,18 +2189,18 @@ def _create_and_filter_tessellation(
     )
 
     # Further filter tessellation by network distance if center_point and distance are specified
-    if context.center_point is not None and distance is not None:
+    if context.options.center_point is not None and distance is not None:
         tessellation = _filter_tessellation_by_network_distance(
             tessellation,
             segments_filtered,
-            context.center_point,
+            context.options.center_point,
             distance,  # Max network distance
-            context.extent_buffer,
+            context.options.extent_buffer,
             field=context.field,
         )
 
     # Optionally preserve building information by joining tessellation with buildings
-    if context.keep_buildings:
+    if context.options.keep_buildings:
         tessellation = _add_building_info(tessellation, eligible_buildings)
     else:
         # _add_building_info consumes the fallback-cell source index; without
@@ -2282,7 +2210,7 @@ def _create_and_filter_tessellation(
     # When the enclosed tessellation retained nothing despite usable inputs, fall
     # back to building footprints so the morphology graph still has place cells.
     if (
-        context.tessellation_fallback
+        context.options.tessellation_fallback
         and tessellation.empty
         and not context.buildings.empty
         and not segments_filtered.empty
@@ -2380,12 +2308,10 @@ def _building_fallback_cells(buildings: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 
 def _filter_buildings_by_network_distance(
+    context: _MorphologyContext,
     buildings_gdf: gpd.GeoDataFrame,
     segments: gpd.GeoDataFrame,
-    center_point: gpd.GeoSeries | gpd.GeoDataFrame | Point | None,
     max_distance: float | None,
-    extent_buffer: float = math.inf,
-    field: _ReachabilityField | None = None,
 ) -> gpd.GeoDataFrame:
     """
     Filter buildings by network distance from a centre point.
@@ -2397,25 +2323,21 @@ def _filter_buildings_by_network_distance(
 
     Parameters
     ----------
+    context : _MorphologyContext
+        Validated inputs and options shared by the pipeline.
     buildings_gdf : geopandas.GeoDataFrame
         Buildings to filter.
     segments : geopandas.GeoDataFrame
-        Street segments used to build the reachability network.
-    center_point : geopandas.GeoSeries or geopandas.GeoDataFrame or shapely.geometry.Point or None
-        Origin point(s) for the reachability computation.
+        Street segments the buildings are judged against.
     max_distance : float or None
         Maximum network distance for a building to be retained.
-    extent_buffer : float, default ``math.inf``
-        Maximum perpendicular access distance from a street to the building.
-    field : _ReachabilityField or None, optional
-        A precomputed cost field shared across node types. When ``None`` the field
-        is computed from ``segments`` and ``center_point``.
 
     Returns
     -------
     geopandas.GeoDataFrame
         The reachable subset of ``buildings_gdf``.
     """
+    center_point = context.options.center_point
     if buildings_gdf.empty or segments.empty or center_point is None or max_distance is None:
         return buildings_gdf
 
@@ -2424,8 +2346,8 @@ def _filter_buildings_by_network_distance(
         segments,
         center_point,
         max_distance,
-        extent_buffer,
-        field=field,
+        context.options.extent_buffer,
+        field=context.field,
     )
     return buildings_gdf.iloc[keep_ilocs]
 
@@ -2540,22 +2462,17 @@ def _fallback_tessellation_without_enclosures(
     # Retention uses the reachable isochrone streets and the bounded access cap,
     # matching the primary path so fallback cells obey the same acceptance rule.
     buildings = _filter_buildings_by_network_distance(
-        buildings,
-        segments_filtered,
-        context.center_point,
-        distance,
-        context.extent_buffer,
-        field=context.field,
+        context, buildings, segments_filtered, distance
     )
 
     tessellation = _building_fallback_cells(buildings)
-    if not tessellation.empty and context.center_point is not None and distance is not None:
+    if not tessellation.empty and context.options.center_point is not None and distance is not None:
         tessellation = _filter_tessellation_by_network_distance(
             tessellation,
             segments_filtered,
-            context.center_point,
+            context.options.center_point,
             distance,
-            context.extent_buffer,
+            context.options.extent_buffer,
             field=context.field,
         )
     logger.warning(
@@ -2563,7 +2480,7 @@ def _fallback_tessellation_without_enclosures(
         reason,
         len(tessellation),
     )
-    if context.keep_buildings:
+    if context.options.keep_buildings:
         tessellation = _add_building_info(tessellation, buildings)
     else:
         tessellation = tessellation.drop(columns=[_SOURCE_BUILDING_INDEX_COL])
@@ -2657,7 +2574,7 @@ def _build_morphological_layers(
     _, place_to_place_edges = place_to_place_graph(
         tessellation,
         group_col=group_col_for_priv_priv,
-        contiguity=context.contiguity,
+        contiguity=context.options.contiguity,
     )
 
     _, movement_to_movement_edges = movement_to_movement_graph(
@@ -2672,9 +2589,9 @@ def _build_morphological_layers(
     place_to_movement_edges, _ = _place_to_movement_edges(
         tessellation,
         segments_filtered,
-        context.primary_barrier_col,
-        context.tolerance,
-        context.extent_buffer,
+        context.options.primary_barrier_col,
+        context.options.tolerance,
+        context.options.extent_buffer,
     )
 
     # Log warning if no place-movement connections found
@@ -2712,7 +2629,7 @@ def _build_morphological_layers(
     # Optionally preserve original segment geometry in segment_geometry column
     # Copy guards the writes below; segments_filtered may alias shared frames.
     movement_nodes = segments_filtered.copy()
-    if context.keep_segments:
+    if context.options.keep_segments:
         movement_nodes["segment_geometry"] = movement_nodes.geometry
     # Convert geometry to centroid for movement nodes
     movement_nodes["geometry"] = movement_nodes.geometry.centroid
@@ -2827,12 +2744,9 @@ def _prepare_barriers(
 
 
 def _append_barrier_context_segments(
+    context: _MorphologyContext,
     segments_buffer: gpd.GeoDataFrame,
-    barrier_segments: gpd.GeoDataFrame | None,
-    center_point: gpd.GeoSeries | gpd.GeoDataFrame | Point | None,
     distance: float | None,
-    clipping_buffer: float,
-    primary_barrier_col: str | None,
 ) -> gpd.GeoDataFrame:
     """
     Merge barrier-only segments into the tessellation context buffer.
@@ -2841,36 +2755,32 @@ def _append_barrier_context_segments(
     nodes, so they are added to ``segments_buffer`` (which provides tessellation
     context only) rather than to the filtered movement segments. They are first
     clipped to the same radius used for the buffered movement network so distant
-    barriers do not enlarge the tessellation extent.
+    barriers do not enlarge the tessellation extent. The alternative
+    barrier-geometry column, when present in the buffer, is populated on the
+    appended barriers (from their geometry) so :func:`_prepare_barriers` reads
+    both barrier sets from one column.
 
     Parameters
     ----------
+    context : _MorphologyContext
+        Validated inputs and options shared by the pipeline.
     segments_buffer : geopandas.GeoDataFrame
         Buffered movement segments used as tessellation context.
-    barrier_segments : geopandas.GeoDataFrame or None
-        Barrier-only segments to merge in. When None or empty the buffer is
-        returned unchanged.
-    center_point : geopandas.GeoSeries or geopandas.GeoDataFrame or shapely.geometry.Point or None
-        Centre used to clip barriers by radius. Clipping is skipped when None.
     distance : float or None
-        Network-distance budget. Clipping is skipped when None.
-    clipping_buffer : float
-        Buffer added to ``distance`` to obtain the clipping radius. When infinite
-        the radius falls back to ``distance``.
-    primary_barrier_col : str or None
-        Name of the alternative barrier-geometry column. When present in the
-        buffer it is populated on the appended barriers (from their geometry) so
-        :func:`_prepare_barriers` reads both barrier sets from one column.
+        Network-distance budget. Clipping is skipped when None, or when no
+        centre is given.
 
     Returns
     -------
     geopandas.GeoDataFrame
         The buffer with barrier-only segments appended, or the unchanged buffer.
     """
-    if barrier_segments is None or barrier_segments.empty:
+    barriers = context.barrier_segments
+    if barriers is None or barriers.empty:
         return segments_buffer
 
-    barriers = barrier_segments
+    center_point = context.options.center_point
+    clipping_buffer = context.options.clipping_buffer
     if center_point is not None and distance is not None:
         radius = distance if math.isinf(clipping_buffer) else distance + clipping_buffer
         center_geom = _extract_center_geometry(center_point)
@@ -2878,6 +2788,7 @@ def _append_barrier_context_segments(
     if barriers.empty:
         return segments_buffer
 
+    primary_barrier_col = context.options.primary_barrier_col
     geometry_name = segments_buffer.geometry.name
     if barriers.geometry.name != geometry_name:
         barriers = barriers.rename_geometry(geometry_name)
