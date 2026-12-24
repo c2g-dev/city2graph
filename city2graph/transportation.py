@@ -12,7 +12,6 @@ import json
 import logging
 import shutil
 import tempfile
-import warnings
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +25,7 @@ import pandas as pd
 from shapely import wkt
 
 from . import data as _data
+from .base import resolve_as_nx
 from .gtfs.feed import _INCLUDE_METADATA
 from .gtfs.feed import _ensure_graph_sql_support
 from .gtfs.feed import save_gtfs
@@ -1255,15 +1255,7 @@ def travel_summary_graph(
         attribute, node ``pos`` coordinates, and graph-level CRS and
         index metadata.
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     edges_gdf = _travel_summary_edges(
         con,

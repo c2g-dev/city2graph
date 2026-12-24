@@ -1204,6 +1204,15 @@ class TestAddMetapathsByWeight:
                 threshold=15.0,
             )
 
+        # Weight named like the column that stores the relation
+        with pytest.raises(ValueError, match="weight cannot be 'edge_type'"):
+            add_metapaths_by_weight(
+                (nodes_dict, edges_dict),
+                endpoint_type="building",
+                weight="edge_type",
+                threshold=15.0,
+            )
+
         # Missing threshold parameter
         with pytest.raises(ValueError, match="threshold must be provided"):
             add_metapaths_by_weight(
@@ -1365,6 +1374,139 @@ class TestAddMetapathsByWeight:
         assert set(map(frozenset, records[0])) == {frozenset(ids[:2]), frozenset(ids[1:])}
         assert records[1] == records[0]
 
+    @pytest.mark.parametrize("directed", [False, True])
+    @pytest.mark.parametrize("multigraph", [False, True])
+    @pytest.mark.parametrize("ids", [[103, 101, 102], ["x", "y", "z"]])
+    def test_add_metapaths_by_weight_nx_output_connects_the_endpoints(
+        self,
+        sample_weight_graph_data: WeightGraphData,
+        ids: list[int] | list[str],
+        multigraph: bool,
+        directed: bool,
+    ) -> None:
+        """NetworkX output joins existing endpoints, also when types share node ids."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        renamed = dict(zip([1, 2, 3], ids, strict=True))
+        nodes_dict["building"].index = ids
+        for edge_type, edge_gdf in edges_dict.items():
+            edge_gdf.index = pd.MultiIndex.from_tuples(
+                [
+                    (
+                        renamed[u] if edge_type[0] == "building" else u,
+                        renamed[v] if edge_type[2] == "building" else v,
+                    )
+                    for u, v in edge_gdf.index
+                ]
+            )
+        relation = ("building", "near", "building")
+        options: dict[str, Any] = {
+            "endpoint_type": "building",
+            "weight": "weight",
+            "threshold": 15.0,
+            "new_relation_name": "near",
+            "directed": directed,
+        }
+
+        _, edges_out = add_metapaths_by_weight((nodes_dict, edges_dict), **options)
+        graph = add_metapaths_by_weight(
+            (nodes_dict, edges_dict), as_nx=True, multigraph=multigraph, **options
+        )
+
+        assert isinstance(graph, nx.Graph)
+        assert graph.number_of_nodes() == 6
+        costs = {}
+        for u, v, attrs in graph.edges(data=True):
+            if attrs["edge_type"] == relation:
+                assert graph.nodes[u]["node_type"] == graph.nodes[v]["node_type"] == "building"
+                ends = [graph.nodes[node]["_original_index"] for node in (u, v)]
+                costs[frozenset(ends)] = attrs["weight"]
+        expected = edges_out[relation]["weight"]
+        assert len(costs) == 2
+        assert costs == {frozenset(pair): cost for pair, cost in expected.items()}
+
+    def test_add_metapaths_by_weight_nx_output_skips_endpoints_without_geometry(
+        self, sample_weight_graph_data: WeightGraphData
+    ) -> None:
+        """Endpoints that the conversion leaves out are not added back by new edges."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        nodes_dict["building"].loc[1, "geometry"] = None
+
+        graph = add_metapaths_by_weight(
+            (nodes_dict, edges_dict),
+            endpoint_type="building",
+            weight="weight",
+            threshold=15.0,
+            new_relation_name="near",
+            as_nx=True,
+        )
+
+        assert isinstance(graph, nx.Graph)
+        assert graph.number_of_nodes() == 5
+        near = [
+            attrs["_original_edge_index"]
+            for *_, attrs in graph.edges(data=True)
+            if attrs["edge_type"] == ("building", "near", "building")
+        ]
+        assert near == [(2, 3)]
+
+    @pytest.mark.parametrize("as_nx", [False, True])
+    @pytest.mark.parametrize("name", ["u", "v"])
+    def test_add_metapaths_by_weight_accepts_any_weight_name(
+        self, sample_weight_graph_data: WeightGraphData, name: str, as_nx: bool
+    ) -> None:
+        """A weight named like an edge endpoint still holds the costs."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        renamed = {key: gdf.rename(columns={"weight": name}) for key, gdf in edges_dict.items()}
+        relation = ("building", "near", "building")
+
+        result = add_metapaths_by_weight(
+            (nodes_dict, renamed),
+            endpoint_type="building",
+            weight=name,
+            threshold=15.0,
+            new_relation_name="near",
+            as_nx=as_nx,
+        )
+
+        if isinstance(result, nx.Graph):
+            costs = [
+                attrs[name]
+                for *_, attrs in result.edges(data=True)
+                if attrs["edge_type"] == relation
+            ]
+        else:
+            costs = result[1][relation][name].tolist()
+            assert result[1][relation].index.tolist() == [(1, 2), (2, 3)]
+        assert costs == [12.0, 12.0]
+
+    @pytest.mark.parametrize("directed", [False, True])
+    @pytest.mark.parametrize("from_nx", [False, True])
+    def test_add_metapaths_by_weight_rejects_negative_weights(
+        self, sample_weight_graph_data: WeightGraphData, from_nx: bool, directed: bool
+    ) -> None:
+        """Negative weights are refused, unless their edge type is not traversed."""
+        nodes_dict, edges_dict = sample_weight_graph_data
+        road = ("street", "road", "street")
+        edges_dict[road].loc[(101, 102), "weight"] = -1.0
+        source = (
+            gdf_to_nx(nodes_dict, edges_dict, directed=True)
+            if from_nx
+            else (nodes_dict, edges_dict)
+        )
+        options: dict[str, Any] = {
+            "endpoint_type": "building",
+            "weight": "weight",
+            "threshold": 15.0,
+            "directed": directed,
+        }
+
+        with pytest.raises(ValueError, match="'weight' must be non-negative"):
+            add_metapaths_by_weight(source, **options)
+
+        used = [edge_type for edge_type in edges_dict if edge_type != road]
+        _, edges_out = add_metapaths_by_weight(source, edge_types=used, **options)
+        assert ("building", "connected_within_0.0_15.0", "building") in edges_out
+
     def test_add_metapaths_by_weight_leaves_inputs_unchanged(
         self, sample_weight_graph_data: WeightGraphData
     ) -> None:
@@ -1436,15 +1578,16 @@ class TestAddMetapathsByWeight:
 
     @pytest.mark.parametrize("directed", [True, False])
     @pytest.mark.parametrize("threshold", [3.0, 10.0])
+    @pytest.mark.parametrize("costs", [[2.0, 5.0], [np.nan, 2.0], [2.0, np.nan]])
     def test_parallel_costs_match_across_representations(
-        self, directed: bool, threshold: float
+        self, directed: bool, threshold: float, costs: list[float]
     ) -> None:
-        """Shortest paths use the cheapest parallel edge for either input format."""
+        """Shortest paths use the cheapest known parallel edge for either input format."""
         nodes = {"place": gpd.GeoDataFrame(geometry=[Point(0, 0), Point(1, 0)], crs=3857)}
         edge_type = ("place", "road", "place")
         edges = {
             edge_type: gpd.GeoDataFrame(
-                {"cost": [2.0, 5.0]},
+                {"cost": costs},
                 geometry=[LineString([(0, 0), (1, 0)])] * 2,
                 index=pd.MultiIndex.from_tuples([(0, 1, 0), (0, 1, 1)], names=["u", "v", "key"]),
                 crs=3857,

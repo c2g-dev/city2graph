@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 from enum import Enum
 from typing import Any
-from typing import Literal
 
 # Third-party imports
 import geopandas as gpd
@@ -237,18 +236,20 @@ class NxConverter(BaseGraphConverter):
         nodes, edges = self._validate_homo_inputs(nodes, edges)
 
         # Create graph and metadata
-        graph, metadata = self._init_homo_graph(edges.crs)
+        graph = self._create_graph()
+        metadata = GraphMetadata(crs=edges.crs, is_hetero=False)
 
         # Add nodes
+        node_lookup = None
         if nodes is not None:
-            self._add_homogeneous_nodes(graph, nodes)
+            node_lookup = self._add_nodes(graph, nodes)
             metadata.node_geom_cols = geometry_column_crs(nodes)
             metadata.node_index_names = typing.cast(
                 "list[str | None] | None", self._get_node_index_names(nodes)
             )
 
         # Add edges
-        self._add_homogeneous_edges(graph, edges, nodes)
+        self._add_homogeneous_edges(graph, edges, node_lookup)
         metadata.edge_geom_cols = geometry_column_crs(edges)
         metadata.edge_index_names = _coerce_name_sequence(edges.index.names)
 
@@ -289,29 +290,21 @@ class NxConverter(BaseGraphConverter):
         self.processor.ensure_crs_consistency(nodes, edges)
         return nodes, edges
 
-    def _init_homo_graph(self, crs: Any) -> tuple[nx.Graph | nx.MultiGraph, GraphMetadata]:  # noqa: ANN401
+    def _create_graph(self) -> nx.Graph | nx.MultiGraph:
         """
-        Initialize homogeneous graph and metadata.
+        Create an empty graph of the configured type.
 
-        Creates the appropriate NetworkX graph instance (Graph/DiGraph/MultiGraph)
-        and initializes the metadata object.
-
-        Parameters
-        ----------
-        crs : Any
-            The Coordinate Reference System for the graph.
+        The ``multigraph`` and ``directed`` options select one of the four
+        NetworkX graph classes.
 
         Returns
         -------
-        tuple[networkx.Graph | networkx.MultiGraph, GraphMetadata]
-            The initialized graph and metadata.
+        networkx.Graph or networkx.MultiGraph
+            The empty graph.
         """
         if self.multigraph:
-            graph = nx.MultiDiGraph() if self.directed else nx.MultiGraph()
-        else:
-            graph = nx.DiGraph() if self.directed else nx.Graph()
-        metadata = GraphMetadata(crs=crs, is_hetero=False)
-        return graph, metadata
+            return nx.MultiDiGraph() if self.directed else nx.MultiGraph()
+        return nx.DiGraph() if self.directed else nx.Graph()
 
     def _get_node_index_names(self, nodes: gpd.GeoDataFrame) -> list[str | None]:
         """
@@ -385,14 +378,42 @@ class NxConverter(BaseGraphConverter):
         # Validate inputs
         self._validate_hetero_inputs(nodes_dict, edges_dict)
 
+        nodes_dict = nodes_dict or {}
+        edges_dict = edges_dict or {}
+
         # Create graph and metadata
-        graph, metadata = self._init_hetero_graph(nodes_dict, edges_dict)
+        graph = self._create_graph()
+        metadata = GraphMetadata(is_hetero=True)
+
+        if nodes_dict:
+            metadata.crs = next(iter(nodes_dict.values())).crs
+            metadata.node_types = list(nodes_dict)
+            metadata.node_geom_cols = {
+                node_type: geometry_column_crs(gdf) for node_type, gdf in nodes_dict.items()
+            }
+            metadata.node_index_names = {
+                node_type: self._get_node_index_names(gdf) for node_type, gdf in nodes_dict.items()
+            }
+
+        if edges_dict:
+            if not metadata.crs:
+                metadata.crs = next(iter(edges_dict.values())).crs
+            metadata.edge_types = list(edges_dict)
+            metadata.edge_geom_cols = {
+                edge_type: geometry_column_crs(gdf) for edge_type, gdf in edges_dict.items()
+            }
+            metadata.edge_index_names = {
+                edge_type: _coerce_name_sequence(gdf.index.names)
+                for edge_type, gdf in edges_dict.items()
+            }
 
         # Add nodes and edges
-        if nodes_dict:
-            self._add_heterogeneous_nodes(graph, nodes_dict, metadata)
-        if edges_dict:
-            self._add_heterogeneous_edges(graph, edges_dict, metadata)
+        node_lookups = {
+            node_type: self._add_nodes(graph, gdf, node_type)
+            for node_type, gdf in nodes_dict.items()
+        }
+        for edge_type, gdf in edges_dict.items():
+            self._add_heterogeneous_edges(graph, gdf, edge_type, node_lookups)
 
         # Store metadata
         graph.graph.update(metadata.to_dict())
@@ -426,63 +447,18 @@ class NxConverter(BaseGraphConverter):
                     self.processor, edge_gdf, allow_empty=True
                 )
 
-    def _init_hetero_graph(
-        self,
-        nodes_dict: dict[str, gpd.GeoDataFrame] | None,
-        edges_dict: dict[tuple[str, str, str], gpd.GeoDataFrame] | None,
-    ) -> tuple[nx.Graph | nx.MultiGraph, GraphMetadata]:
-        """
-        Initialize heterogeneous graph and metadata.
-
-        Creates the appropriate NetworkX graph instance and initializes metadata
-        populated with types and CRS from the input dictionaries.
-
-        Parameters
-        ----------
-        nodes_dict : dict[str, geopandas.GeoDataFrame] or None
-            Dictionary of node GeoDataFrames.
-        edges_dict : dict[tuple[str, str, str], geopandas.GeoDataFrame] or None
-            Dictionary of edge GeoDataFrames.
-
-        Returns
-        -------
-        tuple[networkx.Graph | networkx.MultiGraph, GraphMetadata]
-            The initialized graph and metadata.
-        """
-        if self.multigraph:
-            graph = nx.MultiDiGraph() if self.directed else nx.MultiGraph()
-        else:
-            graph = nx.DiGraph() if self.directed else nx.Graph()
-        metadata = GraphMetadata(is_hetero=True)
-
-        if nodes_dict is not None and nodes_dict:
-            metadata.crs = next(iter(nodes_dict.values())).crs
-            metadata.node_types = list(nodes_dict.keys())
-            metadata.node_geom_cols = {
-                node_type: geometry_column_crs(gdf) for node_type, gdf in nodes_dict.items()
-            }
-
-        if edges_dict is not None and edges_dict:
-            if not metadata.crs:
-                metadata.crs = next(iter(edges_dict.values())).crs
-            metadata.edge_types = list(edges_dict.keys())
-            metadata.edge_geom_cols = {
-                edge_type: geometry_column_crs(gdf) for edge_type, gdf in edges_dict.items()
-            }
-
-        return graph, metadata
-
-    def _add_homogeneous_nodes(
+    def _add_nodes(
         self,
         graph: nx.Graph | nx.MultiGraph,
         nodes_gdf: gpd.GeoDataFrame,
-    ) -> None:
+        node_type: str | None = None,
+    ) -> dict[Any, int]:
         """
-        Add homogeneous nodes to the graph.
+        Add the nodes of one GeoDataFrame to the graph.
 
-        This method processes a GeoDataFrame of nodes and adds them to the NetworkX
-        graph. It extracts attributes, computes centroids for spatial positioning,
-        and preserves the original index of the GeoDataFrame for metadata tracking.
+        Nodes are numbered consecutively after those already in the graph, which
+        keeps identifiers unique across the types of a heterogeneous graph. The
+        centroid gives the position, and the original index is kept as an attribute.
 
         Parameters
         ----------
@@ -490,35 +466,47 @@ class NxConverter(BaseGraphConverter):
             The NetworkX graph to which the nodes will be added.
         nodes_gdf : geopandas.GeoDataFrame
             The GeoDataFrame containing the node data to add.
+        node_type : str, optional
+            The type of the nodes being added, for heterogeneous graphs.
+
+        Returns
+        -------
+        dict[Any, int]
+            Graph node identifier for each original index value.
         """
         centroids = self.processor.compute_centroids(nodes_gdf)
         node_data = nodes_gdf if self.keep_geom else nodes_gdf.drop(columns=nodes_gdf.geometry.name)
+        type_attr = {} if node_type is None else {"node_type": node_type}
+        offset = graph.number_of_nodes()
 
-        # Yield bounded batches of attribute dictionaries
-        node_attrs_list = frame_records(node_data)
-
-        # Create nodes with attributes
         nodes_to_add = (
             (
-                idx,
+                node_id,
                 {
                     **attrs,
+                    **type_attr,
                     "_original_index": orig_idx,
                     "pos": (centroid.x, centroid.y),
                 },
             )
-            for idx, (orig_idx, attrs, centroid) in enumerate(
-                zip(nodes_gdf.index, node_attrs_list, centroids, strict=False),
+            for node_id, (orig_idx, attrs, centroid) in enumerate(
+                zip(nodes_gdf.index, frame_records(node_data), centroids, strict=False),
+                start=offset,
             )
         )
-
         graph.add_nodes_from(nodes_to_add)
+
+        return {
+            orig_idx: node_id
+            for node_id, orig_idx in enumerate(nodes_gdf.index, start=offset)
+            if orig_idx is not None
+        }
 
     def _add_homogeneous_edges(
         self,
         graph: nx.Graph | nx.MultiGraph,
         edges_gdf: gpd.GeoDataFrame,
-        nodes_gdf: gpd.GeoDataFrame,
+        node_lookup: dict[Any, int] | None,
     ) -> None:
         """
         Add homogeneous edges to the graph.
@@ -535,8 +523,9 @@ class NxConverter(BaseGraphConverter):
             The NetworkX graph to which the edges will be added.
         edges_gdf : geopandas.GeoDataFrame
             The GeoDataFrame containing the edge data.
-        nodes_gdf : geopandas.GeoDataFrame
-            The GeoDataFrame containing the node data, used for mapping edges.
+        node_lookup : dict[Any, int] or None
+            Graph node identifier for each original node index value, or None
+            when no nodes GeoDataFrame is provided.
         """
         if edges_gdf.empty:
             return
@@ -544,16 +533,16 @@ class NxConverter(BaseGraphConverter):
         # Explicit endpoint IDs define connectivity when nodes are supplied.
         # Geometry is a fallback only when an endpoint index is unavailable.
         has_endpoint_ids = (
-            nodes_gdf is not None
+            node_lookup is not None
             and isinstance(edges_gdf.index, pd.MultiIndex)
             and edges_gdf.index.nlevels >= 2
         )
         if has_endpoint_ids or _edges_lack_geometry(edges_gdf):
-            self._add_homogeneous_edges_by_index(graph, edges_gdf)
+            self._add_homogeneous_edges_by_index(graph, edges_gdf, node_lookup or {})
             return
 
         # Create node mapping (either from existing nodes or from edge coordinates)
-        if nodes_gdf is not None and not nodes_gdf.empty:
+        if graph.number_of_nodes() > 0:
             coord_to_node = {
                 node_data["pos"]: node_id for node_id, node_data in graph.nodes(data=True)
             }
@@ -576,18 +565,13 @@ class NxConverter(BaseGraphConverter):
         u_nodes = start_coords.map(coord_to_node)
         v_nodes = end_coords.map(coord_to_node)
 
-        # Filter valid edges
-        valid_mask = u_nodes.notna() & v_nodes.notna()
-        valid_edges = edges_gdf[valid_mask]
-        valid_u = u_nodes[valid_mask]
-        valid_v = v_nodes[valid_mask]
-
-        self._create_edge_list(graph, valid_u, valid_v, valid_edges, self.keep_geom)
+        self._create_edge_list(graph, u_nodes, v_nodes, edges_gdf)
 
     def _add_homogeneous_edges_by_index(
         self,
         graph: nx.Graph | nx.MultiGraph,
         edges_gdf: gpd.GeoDataFrame,
+        node_lookup: dict[Any, int],
     ) -> None:
         """
         Add homogeneous edges by mapping the edge index to node identifiers.
@@ -595,7 +579,7 @@ class NxConverter(BaseGraphConverter):
         Used when the edges GeoDataFrame carries no geometry (e.g. built with
         ``compute_edge_geometry=False``), so endpoints cannot be matched by
         coordinates. The first two levels of the edge index are matched
-        against the ``_original_index`` of the nodes already in the graph,
+        against the original index of the nodes already in the graph,
         mirroring the heterogeneous conversion path.
 
         Parameters
@@ -605,6 +589,8 @@ class NxConverter(BaseGraphConverter):
         edges_gdf : geopandas.GeoDataFrame
             The GeoDataFrame containing the edge data, indexed by a
             ``(source, target)`` MultiIndex of node identifiers.
+        node_lookup : dict[Any, int]
+            Graph node identifier for each original node index value.
         """
         if not isinstance(edges_gdf.index, pd.MultiIndex) or edges_gdf.index.nlevels < 2:
             logger.warning(
@@ -614,191 +600,59 @@ class NxConverter(BaseGraphConverter):
             )
             return
 
-        node_lookup = {
-            node_data.get("_original_index"): node_id
-            for node_id, node_data in graph.nodes(data=True)
-        }
-        node_lookup.pop(None, None)
-
         src_indices = edges_gdf.index.get_level_values(0)
         dst_indices = edges_gdf.index.get_level_values(1)
         u_nodes = pd.Series(src_indices, index=edges_gdf.index).map(node_lookup)
         v_nodes = pd.Series(dst_indices, index=edges_gdf.index).map(node_lookup)
 
-        valid_mask = u_nodes.notna() & v_nodes.notna()
-        if not valid_mask.all():
-            logger.warning(
-                "Could not find nodes for %d edges by endpoint ID",
-                int((~valid_mask).sum()),
-            )
-
-        valid_edges = edges_gdf[valid_mask]
-        valid_u = u_nodes[valid_mask]
-        valid_v = v_nodes[valid_mask]
-
-        self._create_edge_list(graph, valid_u, valid_v, valid_edges, self.keep_geom)
-
-    def _add_heterogeneous_nodes(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
-        nodes_dict: dict[str, gpd.GeoDataFrame],
-        metadata: "GraphMetadata",
-    ) -> dict[str, int]:
-        """
-        Add heterogeneous nodes to the graph.
-
-        This method iterates through a dictionary of typed node GeoDataFrames and adds
-        them to the NetworkX graph. Each node is given a `node_type` attribute, and
-        an offset is used to ensure unique node identifiers across all types. It also
-        updates the graph's metadata with index and type information.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The NetworkX graph to which the nodes will be added.
-        nodes_dict : dict[str, geopandas.GeoDataFrame]
-            A dictionary mapping node type names to their GeoDataFrames.
-        metadata : GraphMetadata
-            The metadata object to be updated with node information.
-
-        Returns
-        -------
-        dict[str, int]
-            A dictionary mapping each node type to its starting offset in the graph.
-        """
-        node_index_names = _ensure_metadata_index_dict(metadata, "node_index_names")
-        node_offset = {}
-        current_offset = 0
-
-        for node_type, node_gdf in nodes_dict.items():
-            node_offset[node_type] = current_offset
-            node_index_names[node_type] = self._get_node_index_names(node_gdf)
-
-            centroids = self.processor.compute_centroids(node_gdf)
-            node_data = (
-                node_gdf if self.keep_geom else node_gdf.drop(columns=node_gdf.geometry.name)
-            )
-
-            nodes_to_add = (
-                (
-                    current_offset + idx,
-                    {
-                        **attrs,
-                        "node_type": node_type,
-                        "_original_index": orig_idx,
-                        "pos": (centroid.x, centroid.y),
-                    },
-                )
-                for idx, (orig_idx, attrs, centroid) in enumerate(
-                    zip(node_gdf.index, frame_records(node_data), centroids, strict=False),
-                )
-            )
-
-            graph.add_nodes_from(nodes_to_add)
-            current_offset += len(node_gdf)
-
-        return node_offset
+        unmapped = self._create_edge_list(graph, u_nodes, v_nodes, edges_gdf)
+        if unmapped:
+            logger.warning("Could not find nodes for %d edges by endpoint ID", unmapped)
 
     def _add_heterogeneous_edges(
         self,
         graph: nx.Graph | nx.MultiGraph,
-        edges_dict: dict[tuple[str, str, str], gpd.GeoDataFrame],
-        metadata: "GraphMetadata",
-    ) -> None:
-        """
-        Add heterogeneous edges to the graph.
-
-        This method adds edges from a dictionary of typed GeoDataFrames to the
-        NetworkX graph. It uses a node lookup to connect edges to the correct typed
-        nodes and assigns an `edge_type` attribute to each edge. It also updates
-        the graph's metadata with edge index information.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The NetworkX graph to which the edges will be added.
-        edges_dict : dict[tuple[str, str, str], geopandas.GeoDataFrame]
-            A dictionary mapping edge type tuples to their GeoDataFrames.
-        metadata : GraphMetadata
-            The metadata object to be updated with edge information.
-
-        See Also
-        --------
-        _add_homogeneous_edges : Add edges for homogeneous graphs.
-        _create_edge_list : Create and add edge lists to graphs.
-
-        Examples
-        --------
-        >>> converter = NxConverter()
-        >>> # edges_dict and metadata would be prepared beforehand
-        >>> converter._add_heterogeneous_edges(graph, edges_dict, metadata)
-        """
-        edge_index_names = _ensure_metadata_index_dict(metadata, "edge_index_names")
-
-        # Identify all relevant node types
-        relevant_node_types = set()
-        for src_type, _, dst_type in edges_dict:
-            relevant_node_types.add(src_type)
-            relevant_node_types.add(dst_type)
-
-        # Create node lookup once for all types
-        node_lookup = self._create_node_lookup(graph, list(relevant_node_types))
-
-        for edge_type, edge_gdf in edges_dict.items():
-            self._add_single_hetero_edge_type(graph, edge_type, edge_gdf, node_lookup)
-            edge_index_names[edge_type] = _coerce_name_sequence(edge_gdf.index.names)
-
-    def _add_single_hetero_edge_type(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
+        edges_gdf: gpd.GeoDataFrame,
         edge_type: tuple[str, str, str],
-        edge_gdf: gpd.GeoDataFrame,
-        node_lookup: dict[str, dict[str, int]],
+        node_lookups: dict[str, dict[Any, int]],
     ) -> None:
         """
-        Process and add a single type of heterogeneous edges to the graph.
+        Add the edges of one type to a heterogeneous graph.
 
-        This helper handles the mapping of edge indices to node IDs, updates
-        metadata, and adds the edges to the graph.
+        The first two levels of the edge index are matched against the original
+        index of the source and target node types. Edges with an unknown endpoint
+        are skipped with a warning.
 
         Parameters
         ----------
         graph : networkx.Graph or networkx.MultiGraph
             The graph to add edges to.
+        edges_gdf : geopandas.GeoDataFrame
+            The GeoDataFrame containing the edge data.
         edge_type : tuple[str, str, str]
             The type of the edges (source_type, relation_type, target_type).
-        edge_gdf : geopandas.GeoDataFrame
-            The GeoDataFrame containing the edge data.
-        node_lookup : dict[str, dict[str, int]]
-            Pre-computed lookup table for node IDs.
+        node_lookups : dict[str, dict[Any, int]]
+            Graph node identifier for each original index value, by node type.
         """
-        # Get edge type components
         src_type, _, dst_type = edge_type
 
         # Map edge indices to node IDs
-        src_indices = edge_gdf.index.get_level_values(0)
-        dst_indices = edge_gdf.index.get_level_values(1)
-
-        u_nodes = pd.Series(src_indices.values, index=edge_gdf.index).map(
-            node_lookup.get(src_type, {}),
+        src_indices = edges_gdf.index.get_level_values(0)
+        dst_indices = edges_gdf.index.get_level_values(1)
+        u_nodes = pd.Series(src_indices, index=edges_gdf.index).map(
+            node_lookups.get(src_type, {}),
         )
-        v_nodes = pd.Series(dst_indices.values, index=edge_gdf.index).map(
-            node_lookup.get(dst_type, {}),
+        v_nodes = pd.Series(dst_indices, index=edges_gdf.index).map(
+            node_lookups.get(dst_type, {}),
         )
 
-        valid_mask = u_nodes.notna() & v_nodes.notna()
-        if not valid_mask.all():
+        unmapped = self._create_edge_list(graph, u_nodes, v_nodes, edges_gdf, edge_type)
+        if unmapped:
             logger.warning(
                 "Could not find nodes for %d edges of type %s",
-                (~valid_mask).sum(),
+                unmapped,
                 edge_type,
             )
-
-        valid_edges = edge_gdf[valid_mask]
-        valid_u = u_nodes[valid_mask]
-        valid_v = v_nodes[valid_mask]
-
-        self._create_edge_list(graph, valid_u, valid_v, valid_edges, self.keep_geom, edge_type)
 
     def _create_edge_list(
         self,
@@ -806,9 +660,8 @@ class NxConverter(BaseGraphConverter):
         u_nodes: pd.Series,
         v_nodes: pd.Series,
         edges_gdf: gpd.GeoDataFrame,
-        keep_geom: bool,
         edge_type: str | tuple[str, str, str] | None = None,
-    ) -> None:
+    ) -> int:
         """
         Create and add a list of edges to the graph.
 
@@ -816,23 +669,32 @@ class NxConverter(BaseGraphConverter):
         them to the graph in a single, efficient operation. It handles both regular
         graphs and multigraphs by including edge keys where appropriate. It also
         attaches the original edge index and type information as attributes.
+        Edges with a missing endpoint are skipped.
 
         Parameters
         ----------
         graph : networkx.Graph or networkx.MultiGraph
             The graph to which the edges will be added.
         u_nodes : pandas.Series
-            A Series of source node identifiers.
+            A Series of source node identifiers, missing where unknown.
         v_nodes : pandas.Series
-            A Series of target node identifiers.
+            A Series of target node identifiers, missing where unknown.
         edges_gdf : geopandas.GeoDataFrame
             The GeoDataFrame containing the edge data and attributes.
-        keep_geom : bool
-            If True, preserves the geometry attribute.
         edge_type : str or tuple, optional
             The type of the edges being added, for heterogeneous graphs.
+
+        Returns
+        -------
+        int
+            The number of skipped edges.
         """
-        attrs_df = edges_gdf if keep_geom else edges_gdf.drop(columns=edges_gdf.geometry.name)
+        valid_mask = u_nodes.notna() & v_nodes.notna()
+        u_nodes = u_nodes[valid_mask]
+        v_nodes = v_nodes[valid_mask]
+        edges_gdf = edges_gdf[valid_mask]
+
+        attrs_df = edges_gdf if self.keep_geom else edges_gdf.drop(columns=edges_gdf.geometry.name)
         edge_attrs = frame_records(attrs_df)
 
         if (
@@ -857,6 +719,8 @@ class NxConverter(BaseGraphConverter):
                 edge_attrs,
                 edge_type,
             )
+
+        return int((~valid_mask).sum())
 
     def _add_multigraph_edges(
         self,
@@ -965,43 +829,6 @@ class NxConverter(BaseGraphConverter):
         )
         graph.add_edges_from(edges_to_add_simple)
 
-    def _create_node_lookup(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
-        node_types: list[str],
-    ) -> dict[str, dict[str, int]]:
-        """
-        Create a lookup dictionary for heterogeneous nodes.
-
-        This method builds a nested dictionary that maps original node indices to the
-        actual node identifiers in the NetworkX graph, organized by node type. This
-        is essential for correctly connecting edges in a heterogeneous graph where
-        node identifiers are offset.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The graph containing the heterogeneous nodes.
-        node_types : list[str]
-            The list of node types to include in the lookup.
-
-        Returns
-        -------
-        dict[str, dict[str, int]]
-            A nested dictionary: `{node_type: {original_index: graph_node_id}}`.
-        """
-        node_lookup: dict[str, dict[str, int]] = {}
-        for node_id, node_data in graph.nodes(data=True):
-            node_type = node_data.get("node_type")
-            orig_idx = node_data.get("_original_index")
-
-            if node_type in node_types and orig_idx is not None:
-                if node_type not in node_lookup:
-                    node_lookup[node_type] = {}
-                node_lookup[node_type][orig_idx] = node_id
-
-        return node_lookup
-
     def _reconstruct_homogeneous(
         self,
         graph: nx.Graph | nx.MultiGraph,
@@ -1042,11 +869,11 @@ class NxConverter(BaseGraphConverter):
         result: list[gpd.GeoDataFrame] = []
 
         if nodes:
-            nodes_gdf = self._create_homogeneous_nodes_gdf(graph, metadata)
+            nodes_gdf = self._create_nodes_gdf(graph, metadata)
             result.append(nodes_gdf)
 
         if edges:
-            edges_gdf = self._create_homogeneous_edges_gdf(graph, metadata)
+            edges_gdf = self._create_edges_gdf(graph, metadata)
             result.append(edges_gdf)
 
         if len(result) == 1:
@@ -1095,54 +922,68 @@ class NxConverter(BaseGraphConverter):
         nodes_dict = {}
         edges_dict = {}
 
-        _ensure_metadata_index_dict(metadata, "node_index_names")
-        _ensure_metadata_index_dict(metadata, "edge_index_names")
+        # Names that are not recorded by type do not apply to any single type
+        if not isinstance(metadata.node_index_names, dict):
+            metadata.node_index_names = None
+        if not isinstance(metadata.edge_index_names, dict):
+            metadata.edge_index_names = None
 
         if nodes:
-            nodes_dict = self._create_heterogeneous_nodes_dict(graph, metadata)
+            nodes_dict = {
+                node_type: self._create_nodes_gdf(graph, metadata, node_type)
+                for node_type in metadata.node_types
+            }
 
         if edges:
-            edges_dict = self._create_heterogeneous_edges_dict(graph, metadata)
+            edges_dict = {
+                edge_type: self._create_edges_gdf(graph, metadata, edge_type)
+                for edge_type in metadata.edge_types
+            }
 
         return nodes_dict, edges_dict
 
-    def _create_homogeneous_nodes_gdf(
+    def _create_nodes_gdf(
         self,
         graph: nx.Graph | nx.MultiGraph,
         metadata: "GraphMetadata",
+        node_type: str | None = None,
     ) -> gpd.GeoDataFrame:
         """
-        Create a homogeneous nodes GeoDataFrame from a NetworkX graph.
+        Create a nodes GeoDataFrame from a NetworkX graph.
 
-        This method extracts all nodes from a homogeneous graph, reconstructs their
-        geometries from position attributes, and restores their original attributes
-        and index using the provided metadata. The result is a single GeoDataFrame
-        representing all nodes in the graph.
+        Covers all nodes of a homogeneous graph, or the nodes of one type of a
+        heterogeneous graph. Geometries, attributes and the original index are
+        restored from the node attributes and the metadata.
 
         Parameters
         ----------
         graph : networkx.Graph or networkx.MultiGraph
-            The homogeneous NetworkX graph.
+            The NetworkX graph.
         metadata : GraphMetadata
             The metadata for reconstruction.
+        node_type : str, optional
+            The node type to extract from a heterogeneous graph.
 
         Returns
         -------
         geopandas.GeoDataFrame
             The reconstructed nodes GeoDataFrame.
         """
-        node_data = dict(graph.nodes(data=True))
+        node_data = {
+            node: attrs
+            for node, attrs in graph.nodes(data=True)
+            if node_type is None or attrs.get("node_type") == node_type
+        }
         records, original_indices = self._create_node_records(node_data)
 
-        index_names = _resolve_index_names(typing.cast("Any", metadata.node_index_names))
+        # The type is implicit in the dictionary key of a heterogeneous result
+        if node_type is not None:
+            for record in records:
+                record.pop("node_type", None)
+
+        index_names = _resolve_index_names(typing.cast("Any", metadata.node_index_names), node_type)
         index = self._build_node_index(original_indices, index_names)
-
-        if not records:
-            gdf = gpd.GeoDataFrame({"geometry": []}, index=index, crs=metadata.crs)
-        else:
-            gdf = gpd.GeoDataFrame(records, index=index, crs=metadata.crs)
-
-        return _restore_geometry_columns(gdf, metadata.node_geom_cols, metadata.crs)
+        return _records_to_gdf(records, index, metadata.node_geom_cols, metadata.crs, node_type)
 
     def _create_node_records(
         self,
@@ -1210,98 +1051,40 @@ class NxConverter(BaseGraphConverter):
         name = index_names[0] if index_names else None
         return pd.Index(original_indices, name=name)
 
-    def _create_heterogeneous_nodes_dict(
+    def _create_edges_gdf(
         self,
         graph: nx.Graph | nx.MultiGraph,
         metadata: "GraphMetadata",
-    ) -> dict[str, gpd.GeoDataFrame]:
-        """
-        Create a dictionary of heterogeneous node GeoDataFrames.
-
-        This method filters the nodes of a heterogeneous graph by their `node_type`
-        attribute and creates a separate GeoDataFrame for each type. It reconstructs
-        the geometry, attributes, and original index for each typed GeoDataFrame,
-        returning them in a dictionary.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The heterogeneous NetworkX graph.
-        metadata : GraphMetadata
-            The metadata for reconstruction.
-
-        Returns
-        -------
-        dict[str, geopandas.GeoDataFrame]
-            A dictionary mapping node type names to their reconstructed GeoDataFrames.
-        """
-        nodes_dict = {}
-
-        for node_type in metadata.node_types:
-            type_nodes = [
-                (n, d) for n, d in graph.nodes(data=True) if d.get("node_type") == node_type
-            ]
-
-            node_data = dict(type_nodes)
-
-            records, original_indices = self._create_node_records(node_data)
-
-            # Filter out node_type from records as it's implicit in the dict key
-            for record in records:
-                record.pop("node_type", None)
-
-            index_names = _resolve_index_names(
-                typing.cast("Any", metadata.node_index_names), node_type
-            )
-            index = self._build_node_index(original_indices, index_names)
-            gdf = gpd.GeoDataFrame(
-                records or {"geometry": []},
-                geometry="geometry",
-                index=index,
-                crs=metadata.crs,
-            )
-
-            nodes_dict[node_type] = _restore_geometry_columns(
-                gdf, _typed_geometry_columns(metadata.node_geom_cols, node_type), metadata.crs
-            )
-
-        return nodes_dict
-
-    def _create_homogeneous_edges_gdf(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
-        metadata: "GraphMetadata",
+        edge_type: tuple[str, str, str] | None = None,
     ) -> gpd.GeoDataFrame:
         """
-        Create a homogeneous edges GeoDataFrame from a NetworkX graph.
+        Create an edges GeoDataFrame from a NetworkX graph.
 
-        This method extracts all edges from a homogeneous graph, reconstructs their
-        LineString geometries from the positions of their source and target nodes,
-        and restores their original attributes and index from the provided metadata.
+        Covers all edges of a homogeneous graph, or the edges of one type of a
+        heterogeneous graph. Missing geometries are drawn as straight lines
+        between node positions, and the original index is restored.
 
         Parameters
         ----------
         graph : networkx.Graph or networkx.MultiGraph
-            The homogeneous NetworkX graph.
+            The NetworkX graph.
         metadata : GraphMetadata
             The metadata for reconstruction.
+        edge_type : tuple[str, str, str], optional
+            The edge type to extract from a heterogeneous graph.
 
         Returns
         -------
         geopandas.GeoDataFrame
             The reconstructed edges GeoDataFrame.
         """
-        if graph.number_of_edges() == 0:
-            # Create empty GeoDataFrame with expected columns
+        records, original_indices = self._create_edge_records(graph, edge_type)
+        if not records:
             return gpd.GeoDataFrame({"geometry": []}, crs=metadata.crs)
 
-        records, original_indices = self._create_edge_records(graph)
-        index_names = _resolve_index_names(typing.cast("Any", metadata.edge_index_names))
+        index_names = _resolve_index_names(typing.cast("Any", metadata.edge_index_names), edge_type)
         index = self._build_edge_index(original_indices, index_names)
-
-        gdf = gpd.GeoDataFrame(records, index=index, crs=metadata.crs)
-
-        return _restore_geometry_columns(gdf, metadata.edge_geom_cols, metadata.crs)
+        return _records_to_gdf(records, index, metadata.edge_geom_cols, metadata.crs, edge_type)
 
     def _create_edge_records(
         self,
@@ -1328,44 +1111,20 @@ class NxConverter(BaseGraphConverter):
             - A list of dictionaries representing edge attributes.
             - A list of original edge indices.
         """
-        is_multigraph = isinstance(graph, nx.MultiGraph)
-        edge_data: list[Any] = []
-
-        if edge_type:
-            # Filter for specific edge type
-            if is_multigraph:
-                edge_data = [
-                    (u, v, k, d)
-                    for u, v, k, d in graph.edges(data=True, keys=True)
-                    if d.get("edge_type") == edge_type
-                ]
-            else:
-                edge_data = [
-                    (u, v, d)
-                    for u, v, d in graph.edges(data=True)
-                    if d.get("edge_type") == edge_type
-                ]
-        # Homogeneous case
-        elif is_multigraph:
-            # cast to MultiGraph to satisfy mypy
-            multi_graph = typing.cast("nx.MultiGraph", graph)
-            edge_data = list(multi_graph.edges(data=True, keys=True))
-        else:
-            edge_data = list(graph.edges(data=True))
+        edge_view = (
+            graph.edges(data=True, keys=True)
+            if isinstance(graph, nx.MultiGraph)
+            else graph.edges(data=True)
+        )
 
         records = []
         original_indices = []
-        for edge in edge_data:
-            if is_multigraph and len(edge) == 4:
-                u, v, k, attrs = edge
-                default_idx: tuple[Any, ...] = (u, v, k)
-            elif len(edge) == 3:
-                u, v, attrs = edge
-                default_idx = (u, v)
-            else:  # pragma: no cover
-                continue  # Should not happen
+        for *edge_id, attrs in edge_view:
+            if edge_type and attrs.get("edge_type") != edge_type:
+                continue
 
-            original_indices.append(attrs.get("_original_edge_index", default_idx))
+            u, v = edge_id[:2]
+            original_indices.append(attrs.get("_original_edge_index", tuple(edge_id)))
 
             geom = attrs.get("geometry")
             if geom is None and "pos" in graph.nodes[u] and "pos" in graph.nodes[v]:
@@ -1427,133 +1186,50 @@ class NxConverter(BaseGraphConverter):
 
         return index
 
-    def _create_heterogeneous_edges_dict(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
-        metadata: "GraphMetadata",
-    ) -> dict[tuple[str, str, str], gpd.GeoDataFrame]:
-        """
-        Create a dictionary of heterogeneous edge GeoDataFrames.
 
-        This method filters the edges of a heterogeneous graph by their `edge_type`
-        attribute and creates a separate GeoDataFrame for each type. It reconstructs
-        the geometry, attributes, and original MultiIndex for each typed edge
-        GeoDataFrame, returning them in a dictionary keyed by the edge type tuple.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The heterogeneous NetworkX graph.
-        metadata : GraphMetadata
-            The metadata for reconstruction.
-
-        Returns
-        -------
-        dict[tuple[str, str, str], geopandas.GeoDataFrame]
-            A dictionary mapping edge type tuples to their reconstructed GeoDataFrames.
-        """
-        edges_dict = {}
-
-        for edge_type in metadata.edge_types:
-            edge_gdf = self._reconstruct_single_hetero_edge_type(graph, edge_type, metadata)
-            edges_dict[edge_type] = edge_gdf
-
-        return edges_dict
-
-    def _reconstruct_single_hetero_edge_type(
-        self,
-        graph: nx.Graph | nx.MultiGraph,
-        edge_type: tuple[str, str, str],
-        metadata: "GraphMetadata",
-    ) -> gpd.GeoDataFrame:
-        """
-        Reconstruct a single heterogeneous edge type GeoDataFrame.
-
-        This helper extracts edges of a specific type from the graph and
-        reconstructs them into a GeoDataFrame, restoring their geometry and
-        attributes.
-
-        Parameters
-        ----------
-        graph : networkx.Graph or networkx.MultiGraph
-            The heterogeneous NetworkX graph.
-        edge_type : tuple[str, str, str]
-            The edge type to reconstruct.
-        metadata : GraphMetadata
-            The metadata for reconstruction.
-
-        Returns
-        -------
-        geopandas.GeoDataFrame
-            The reconstructed GeoDataFrame for the given edge type.
-        """
-        records, original_indices = self._create_edge_records(graph, edge_type)
-
-        if not records:
-            return gpd.GeoDataFrame(geometry=[], crs=metadata.crs)
-
-        index_names = _resolve_index_names(typing.cast("Any", metadata.edge_index_names), edge_type)
-        index = self._build_edge_index(original_indices, index_names)
-        gdf = gpd.GeoDataFrame(
-            records,
-            geometry="geometry",
-            index=index,
-            crs=metadata.crs,
-        )
-        return _restore_geometry_columns(
-            gdf, _typed_geometry_columns(metadata.edge_geom_cols, edge_type), metadata.crs
-        )
-
-
-def _typed_geometry_columns(
+def _records_to_gdf(
+    records: list[dict[str, Any]],
+    index: pd.Index | pd.MultiIndex,
     columns: dict[Any, Any] | list[str],
-    graph_type: str | tuple[str, str, str],
-) -> dict[str, Any]:
-    """
-    Return the geometry columns recorded for one node or edge type.
-
-    Heterogeneous graphs from earlier versions carry no such record.
-
-    Parameters
-    ----------
-    columns : dict or list[str]
-        Geometry column metadata of a heterogeneous graph.
-    graph_type : str or tuple[str, str, str]
-        Node or edge type to look up.
-
-    Returns
-    -------
-    dict[str, Any]
-        CRS keyed by geometry column name; empty when nothing was recorded.
-    """
-    return columns.get(graph_type, {}) if isinstance(columns, dict) else {}
-
-
-def _restore_geometry_columns(
-    gdf: gpd.GeoDataFrame,
-    columns: dict[str, Any] | list[str],
-    crs: object,
+    crs: Any,  # noqa: ANN401
+    graph_type: str | tuple[str, str, str] | None = None,
 ) -> gpd.GeoDataFrame:
     """
-    Restore the geometry type and CRS of the recorded columns in place.
+    Build the GeoDataFrame of one node or edge type from attribute records.
 
-    Graph attributes hold plain shapely objects, so the column types are lost
-    until they are converted back.
+    Graph attributes hold plain shapely objects, so the type and CRS of the
+    recorded geometry columns are lost until they are converted back.
 
     Parameters
     ----------
-    gdf : geopandas.GeoDataFrame
-        GeoDataFrame rebuilt from graph attributes.
-    columns : dict[str, Any] or list[str]
-        CRS keyed by geometry column name, or a list of names that all use ``crs``.
-    crs : object
+    records : list[dict[str, Any]]
+        Attributes of each row.
+    index : pandas.Index or pandas.MultiIndex
+        Index of the rows.
+    columns : dict or list[str]
+        CRS keyed by geometry column name, or a list of names that all use
+        ``crs``. Heterogeneous graphs nest the dictionary by type; those from
+        earlier versions carry no such record.
+    crs : Any
         CRS of the active ``geometry`` column.
+    graph_type : str or tuple[str, str, str], optional
+        Node or edge type of the records, for heterogeneous graphs.
 
     Returns
     -------
     geopandas.GeoDataFrame
-        The same GeoDataFrame.
+        The rebuilt GeoDataFrame.
     """
+    # Naming the geometry column rejects values that are not geometries, which
+    # homogeneous graphs without a CRS may hold under that name.
+    gdf = gpd.GeoDataFrame(
+        records or {"geometry": []},
+        geometry=None if graph_type is None else "geometry",
+        index=index,
+        crs=crs,
+    )
+    if graph_type is not None:
+        columns = columns.get(graph_type, {}) if isinstance(columns, dict) else {}
     for col in columns:
         if col in gdf.columns:
             own_crs = columns[col] if isinstance(columns, dict) and col != "geometry" else crs
@@ -1697,38 +1373,6 @@ def _resolve_index_names(
         target = names.get(key) if key is not None else next(iter(names.values()), None)
         return _coerce_name_sequence(target)
     return _coerce_name_sequence(names)
-
-
-def _ensure_metadata_index_dict(
-    metadata: GraphMetadata,
-    attr: Literal["node_index_names", "edge_index_names"],
-) -> dict[object, list[str | None] | None]:
-    """
-    Ensure GraphMetadata stores index names for hetero graphs as dictionaries.
-
-    Checks if the specified attribute is already a dictionary; if not, initializes
-    it as an empty dictionary to support heterogeneous graph metadata.
-
-    Parameters
-    ----------
-    metadata : GraphMetadata
-        The metadata object to update.
-    attr : {'node_index_names', 'edge_index_names'}
-        The attribute name to ensure is a dictionary.
-
-    Returns
-    -------
-    dict
-        The dictionary stored in the metadata attribute.
-    """
-    value = getattr(metadata, attr)
-    result: dict[object, list[str | None] | None]
-    if isinstance(value, dict):
-        result = value
-    else:
-        result = {}
-        setattr(metadata, attr, result)
-    return result
 
 
 def gdf_to_nx(
