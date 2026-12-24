@@ -10,6 +10,73 @@
    ========================================================================== */
 
 /* ==========================================================================
+   1. FONTS
+   Self-hosted variable fonts under the SIL Open Font License 1.1 (see the
+   OFL-*.txt files next to them). They are cut down with fonttools from the
+   files at github.com/google/fonts to Latin text, common symbols and the
+   weights used below; other characters fall back to system fonts.
+   ========================================================================== */
+@font-face {
+  font-family: "Inter";
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("../assets/fonts/inter.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Outfit";
+  font-weight: 600 700;
+  font-display: swap;
+  src: url("../assets/fonts/outfit.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Fira Code";
+  font-weight: 500 600;
+  font-display: swap;
+  src: url("../assets/fonts/fira-code.woff2") format("woff2");
+}
+
+/* Arial scaled to the average width and line metrics of each web font, so that
+   text keeps its place when the web font arrives */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  size-adjust: 107%;
+  ascent-override: 90.5%;
+  descent-override: 22.5%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Outfit Fallback";
+  font-weight: 600;
+  src: local("Arial Bold"), local("Arial-BoldMT");
+  size-adjust: 94.7%;
+  ascent-override: 105.6%;
+  descent-override: 27.5%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Outfit Fallback";
+  font-weight: 700;
+  src: local("Arial Bold"), local("Arial-BoldMT");
+  size-adjust: 97.2%;
+  ascent-override: 102.9%;
+  descent-override: 26.7%;
+  line-gap-override: 0%;
+}
+
+/* Set on the body, like the theme's own stack: the colour scheme below applies
+   only once the theme's script has run, which is after the first paint */
+body {
+  --md-text-font-family: "Inter", "Inter Fallback", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --md-heading-font-family: "Outfit", "Outfit Fallback", var(--md-text-font-family);
+  --md-code-font-family: "Fira Code", monospace;
+}
+
+/* ==========================================================================
    2. COLOR SCHEME - Light (default)
    ========================================================================== */
 :root,
@@ -38,9 +105,6 @@
   --header-border: rgba(255, 255, 255, 0.3);
 
   /* Typography */
-  --md-text-font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --md-heading-font-family: "Outfit", var(--md-text-font-family);
-  --md-code-font-family: "Fira Code", monospace;
   --type-h1: clamp(1.65rem, 1.58rem + 0.3vw, 1.9rem);
   --type-h2: clamp(1.25rem, 1.2rem + 0.2vw, 1.4rem);
   --type-h3: clamp(1.05rem, 1.02rem + 0.12vw, 1.15rem);
@@ -520,6 +584,16 @@ body {
   border: 1px solid var(--glass-border);
   max-width: 100%;
   box-sizing: border-box;
+}
+
+/* Badges come from other sites: hold their place in the line until they load,
+   and keep it when one fails or a changed label alters its width */
+.md-typeset img.badge {
+  display: inline-block;
+  box-sizing: content-box;
+  height: 20px;
+  overflow: hidden;
+  object-fit: contain;
 }
 
 /* Make standalone images fill the width to match code blocks */

@@ -33,17 +33,17 @@ origin–destination matrices, zones, and points of interest; analyse them with
 Graph Neural Networks (GNNs).
 
 <p align="center">
-  <img src="assets/logos/social_preview_city2graph.png" alt="City2Graph logo" class="desktop-limit-width">
+  <img src="assets/logos/social_preview_city2graph.webp" alt="City2Graph logo" class="desktop-limit-width">
 </p>
-[![GitHub Stars](https://img.shields.io/github/stars/c2g-dev/city2graph)](https://github.com/c2g-dev/city2graph)
-[![PyPI version](https://badge.fury.io/py/city2graph.svg)](https://badge.fury.io/py/city2graph)
-[![conda-forge Version](https://anaconda.org/conda-forge/city2graph/badges/version.svg)](https://anaconda.org/conda-forge/city2graph)
-[![PyPI Downloads](https://static.pepy.tech/badge/city2graph)](https://pepy.tech/projects/city2graph)
-[![DOI](https://img.shields.io/badge/DOI-10.1016%2Fj.compenvurbsys.2026.102492-blue?logo=doi&logoColor=white)](https://doi.org/10.1016/j.compenvurbsys.2026.102492)
-[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](https://github.com/c2g-dev/city2graph/blob/main/LICENSE)
-[![Platform](https://anaconda.org/conda-forge/city2graph/badges/platforms.svg)](https://anaconda.org/conda-forge/city2graph)
-[![codecov](https://codecov.io/gh/c2g-dev/city2graph/graph/badge.svg?token=2R449G75Z0)](https://codecov.io/gh/c2g-dev/city2graph)
-[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![GitHub Stars](https://img.shields.io/github/stars/c2g-dev/city2graph){ .badge width=90 height=20 }](https://github.com/c2g-dev/city2graph)
+[![PyPI version](https://badge.fury.io/py/city2graph.svg){ .badge width=125 height=20 }](https://badge.fury.io/py/city2graph)
+[![conda-forge Version](https://anaconda.org/conda-forge/city2graph/badges/version.svg){ .badge width=126 height=20 }](https://anaconda.org/conda-forge/city2graph)
+[![PyPI Downloads](https://static.pepy.tech/badge/city2graph){ .badge width=100 height=20 }](https://pepy.tech/projects/city2graph)
+[![DOI](https://img.shields.io/badge/DOI-10.1016%2Fj.compenvurbsys.2026.102492-blue?logo=doi&logoColor=white){ .badge width=281 height=20 }](https://doi.org/10.1016/j.compenvurbsys.2026.102492)
+[![License](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg){ .badge width=136 height=20 }](https://github.com/c2g-dev/city2graph/blob/main/LICENSE)
+[![Platform](https://anaconda.org/conda-forge/city2graph/badges/platforms.svg){ .badge width=110 height=20 }](https://anaconda.org/conda-forge/city2graph)
+[![codecov](https://codecov.io/gh/c2g-dev/city2graph/graph/badge.svg?token=2R449G75Z0){ .badge width=112 height=20 }](https://codecov.io/gh/c2g-dev/city2graph)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json){ .badge width=57 height=20 }](https://github.com/astral-sh/ruff)
 
 City2Graph provides one interface across
 [GeoPandas](https://geopandas.org/), NetworkX, PyTorch Geometric, and

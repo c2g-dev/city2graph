@@ -35,8 +35,8 @@ exclude_docs: |
 theme:
   name: material
   custom_dir: docs/overrides
-  # Fonts are loaded once in overrides/main.html (Inter, Fira Code, Outfit)
-  # to avoid a duplicate Google Fonts request from the theme.
+  # Inter, Fira Code and Outfit are self-hosted (see stylesheets/custom.css),
+  # so the theme must not request them from Google Fonts.
   font: false
 
   palette:
