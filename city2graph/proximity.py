@@ -53,6 +53,7 @@ from .base import adjacency
 from .base import closest_positions
 from .base import distance_batches
 from .base import frame_records
+from .base import geometry_column_crs
 from .base import row_batches
 from .utils import gdf_to_nx
 from .utils import nx_to_gdf
@@ -1213,7 +1214,7 @@ class GraphBuilder:
             for node_id, attrs, (x, y) in zip(self.node_ids, attrs_list, self.coords, strict=False)
         )
         self.G.graph["crs"] = self.gdf.crs
-        self.G.graph["node_geom_cols"] = list(self.gdf.select_dtypes(include=["geometry"]).columns)
+        self.G.graph["node_geom_cols"] = geometry_column_crs(self.gdf)
         self.G.graph["node_index_names"] = list(self.gdf.index.names)
 
         # Validate metric against CRS
@@ -2584,6 +2585,9 @@ def _normalize_layer_types(
     return unique_values
 
 
+_BRIDGE_OPTIONS = frozenset({"k", "radius", "distance_metric", "network_gdf", "network_weight"})
+
+
 def bridge_nodes(
     nodes_dict: dict[str, gpd.GeoDataFrame],
     proximity_method: str = "knn",
@@ -2676,6 +2680,8 @@ def bridge_nodes(
 
     Raises
     ------
+    TypeError
+        If a keyword argument is not an option of any `proximity_method`.
     ValueError
         If `nodes_dict` contains fewer than two layers.
         If `proximity_method` is not "knn" or "fixed_radius".
@@ -2720,6 +2726,12 @@ def bridge_nodes(
         raise ValueError(msg)
 
     method = proximity_method.lower()
+    if unexpected := sorted(set(kwargs) - _BRIDGE_OPTIONS):
+        msg = (
+            f"Unexpected keyword arguments: {', '.join(unexpected)}. "
+            f"Accepted: {', '.join(sorted(_BRIDGE_OPTIONS))}"
+        )
+        raise TypeError(msg)
     metric_name = str(kwargs.get("distance_metric", "euclidean"))
     net_gdf = kwargs.get("network_gdf")
     net_weight_raw = kwargs.get("network_weight")

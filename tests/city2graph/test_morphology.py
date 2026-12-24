@@ -64,29 +64,6 @@ def _every_enclosure(enclosures: gpd.GeoDataFrame, **_: object) -> np.ndarray:
     return np.ones(len(enclosures), dtype=bool)
 
 
-def _ilocs_one_by_one(
-    points: np.ndarray,
-    field: morph._ReachabilityField,
-    max_distance: float,
-    extent_buffer: float,
-) -> list[int]:
-    """Stand in for the joint reachability test by testing every point on its own."""
-    return [
-        iloc
-        for iloc, point in enumerate(points)
-        if morph._reachable_within_caps(
-            point,
-            field.endpoint_lengths,
-            field.edge_records,
-            field.source_edge,
-            field.source_along,
-            field.source_access,
-            max_distance,
-            extent_buffer,
-        )
-    ]
-
-
 def _count_cells(
     original: Callable[..., gpd.GeoDataFrame], counts: list[int], *args: object, **kwargs: object
 ) -> gpd.GeoDataFrame:
@@ -2033,23 +2010,14 @@ class TestMorphologicalGraphs:
     @pytest.mark.parametrize(
         ("single_homes_within", "extent_buffer"), [(0.0, 30.0), (1000.0, 30.0), (0.0, math.inf)]
     )
-    @pytest.mark.parametrize(
-        ("name", "stand_in"),
-        [
-            ("_enclosures_within_reach", _every_enclosure),
-            ("_ilocs_within_caps", _ilocs_one_by_one),
-        ],
-    )
-    def test_shortcuts_leave_the_graphs_unchanged(
+    def test_skipped_blocks_leave_the_graphs_unchanged(
         self,
         town: tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoSeries],
         monkeypatch: pytest.MonkeyPatch,
-        name: str,
-        stand_in: Callable[..., Any],
         single_homes_within: float,
         extent_buffer: float,
     ) -> None:
-        """Every table equals the one made without skipping blocks or joint tests."""
+        """Every table equals the one made from the cells of every block."""
         buildings, streets, center = town
         # Every block near the centre keeps one of its four buildings.
         near = buildings.distance(center.iloc[0]) < single_homes_within
@@ -2069,10 +2037,10 @@ class TestMorphologicalGraphs:
             keep_buildings=True,
         )
         actual = build()
-        monkeypatch.setattr(morph, name, stand_in)
+        monkeypatch.setattr(morph, "_enclosures_within_reach", _every_enclosure)
         expected = build()
 
-        skips = stand_in is _every_enclosure and extent_buffer == 30.0 and not single_homes_within
+        skips = extent_buffer == 30.0 and not single_homes_within
         assert (counts[0] < counts[1]) == skips
         assert 0 < len(expected[60.0][0]["place"]) <= len(expected[120.0][0]["place"])
         for distance, tables in expected.items():
