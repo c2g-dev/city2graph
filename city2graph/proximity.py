@@ -53,6 +53,7 @@ from .base import adjacency
 from .base import closest_positions
 from .base import distance_batches
 from .base import frame_records
+from .base import geometry_column_crs
 from .base import row_batches
 from .utils import gdf_to_nx
 from .utils import nx_to_gdf
@@ -1213,7 +1214,7 @@ class GraphBuilder:
             for node_id, attrs, (x, y) in zip(self.node_ids, attrs_list, self.coords, strict=False)
         )
         self.G.graph["crs"] = self.gdf.crs
-        self.G.graph["node_geom_cols"] = list(self.gdf.select_dtypes(include=["geometry"]).columns)
+        self.G.graph["node_geom_cols"] = geometry_column_crs(self.gdf)
         self.G.graph["node_index_names"] = list(self.gdf.index.names)
 
         # Validate metric against CRS

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
 - Fixed `add_metapaths_by_weight()` for NetworkX input with GeoDataFrame output: new edges were labelled with internal node ids, which gave wrong node pairs and geometries for integer ids and a `KeyError` for other ids. The function also no longer modifies the graph or edge dictionary passed to it, and respects `as_nx` when no edges can be added.
+- Fixed geometry columns in `gdf_to_nx()` and `nx_to_gdf()`: `keep_geom=False` no longer fails when the active geometry column is not named `geometry`, heterogeneous graphs restore secondary geometry columns as geometries, and each secondary column keeps its own CRS instead of being relabelled with that of the active column.
 - `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation
