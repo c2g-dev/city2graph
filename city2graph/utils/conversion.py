@@ -22,6 +22,7 @@ from city2graph.base import BaseGraphConverter
 from city2graph.base import GeoDataProcessor
 from city2graph.base import GraphMetadata
 from city2graph.base import frame_records
+from city2graph.base import geometry_column_crs
 
 __all__ = [
     "gdf_to_nx",
@@ -241,14 +242,14 @@ class NxConverter(BaseGraphConverter):
         # Add nodes
         if nodes is not None:
             self._add_homogeneous_nodes(graph, nodes)
-            metadata.node_geom_cols = list(nodes.select_dtypes(include=["geometry"]).columns)
+            metadata.node_geom_cols = geometry_column_crs(nodes)
             metadata.node_index_names = typing.cast(
                 "list[str | None] | None", self._get_node_index_names(nodes)
             )
 
         # Add edges
         self._add_homogeneous_edges(graph, edges, nodes)
-        metadata.edge_geom_cols = list(edges.select_dtypes(include=["geometry"]).columns)
+        metadata.edge_geom_cols = geometry_column_crs(edges)
         metadata.edge_index_names = _coerce_name_sequence(edges.index.names)
 
         # Store metadata
@@ -457,11 +458,17 @@ class NxConverter(BaseGraphConverter):
         if nodes_dict is not None and nodes_dict:
             metadata.crs = next(iter(nodes_dict.values())).crs
             metadata.node_types = list(nodes_dict.keys())
+            metadata.node_geom_cols = {
+                node_type: geometry_column_crs(gdf) for node_type, gdf in nodes_dict.items()
+            }
 
         if edges_dict is not None and edges_dict:
             if not metadata.crs:
                 metadata.crs = next(iter(edges_dict.values())).crs
             metadata.edge_types = list(edges_dict.keys())
+            metadata.edge_geom_cols = {
+                edge_type: geometry_column_crs(gdf) for edge_type, gdf in edges_dict.items()
+            }
 
         return graph, metadata
 
@@ -485,7 +492,7 @@ class NxConverter(BaseGraphConverter):
             The GeoDataFrame containing the node data to add.
         """
         centroids = self.processor.compute_centroids(nodes_gdf)
-        node_data = nodes_gdf if self.keep_geom else nodes_gdf.drop(columns="geometry")
+        node_data = nodes_gdf if self.keep_geom else nodes_gdf.drop(columns=nodes_gdf.geometry.name)
 
         # Yield bounded batches of attribute dictionaries
         node_attrs_list = frame_records(node_data)
@@ -668,7 +675,9 @@ class NxConverter(BaseGraphConverter):
             node_index_names[node_type] = self._get_node_index_names(node_gdf)
 
             centroids = self.processor.compute_centroids(node_gdf)
-            node_data = node_gdf if self.keep_geom else node_gdf.drop(columns="geometry")
+            node_data = (
+                node_gdf if self.keep_geom else node_gdf.drop(columns=node_gdf.geometry.name)
+            )
 
             nodes_to_add = (
                 (
@@ -823,7 +832,7 @@ class NxConverter(BaseGraphConverter):
         edge_type : str or tuple, optional
             The type of the edges being added, for heterogeneous graphs.
         """
-        attrs_df = edges_gdf if keep_geom else edges_gdf.drop(columns="geometry")
+        attrs_df = edges_gdf if keep_geom else edges_gdf.drop(columns=edges_gdf.geometry.name)
         edge_attrs = frame_records(attrs_df)
 
         if (
@@ -1133,12 +1142,7 @@ class NxConverter(BaseGraphConverter):
         else:
             gdf = gpd.GeoDataFrame(records, index=index, crs=metadata.crs)
 
-        # Convert geometry columns
-        for col in metadata.node_geom_cols:
-            if col in gdf.columns:
-                gdf[col] = gpd.GeoSeries(gdf[col], crs=metadata.crs)
-
-        return gdf
+        return _restore_geometry_columns(gdf, metadata.node_geom_cols, metadata.crs)
 
     def _create_node_records(
         self,
@@ -1257,7 +1261,9 @@ class NxConverter(BaseGraphConverter):
                 crs=metadata.crs,
             )
 
-            nodes_dict[node_type] = gdf
+            nodes_dict[node_type] = _restore_geometry_columns(
+                gdf, _typed_geometry_columns(metadata.node_geom_cols, node_type), metadata.crs
+            )
 
         return nodes_dict
 
@@ -1295,12 +1301,7 @@ class NxConverter(BaseGraphConverter):
 
         gdf = gpd.GeoDataFrame(records, index=index, crs=metadata.crs)
 
-        # Convert geometry columns
-        for col in metadata.edge_geom_cols:
-            if col in gdf.columns:
-                gdf[col] = gpd.GeoSeries(gdf[col], crs=metadata.crs)
-
-        return gdf
+        return _restore_geometry_columns(gdf, metadata.edge_geom_cols, metadata.crs)
 
     def _create_edge_records(
         self,
@@ -1493,12 +1494,71 @@ class NxConverter(BaseGraphConverter):
 
         index_names = _resolve_index_names(typing.cast("Any", metadata.edge_index_names), edge_type)
         index = self._build_edge_index(original_indices, index_names)
-        return gpd.GeoDataFrame(
+        gdf = gpd.GeoDataFrame(
             records,
             geometry="geometry",
             index=index,
             crs=metadata.crs,
         )
+        return _restore_geometry_columns(
+            gdf, _typed_geometry_columns(metadata.edge_geom_cols, edge_type), metadata.crs
+        )
+
+
+def _typed_geometry_columns(
+    columns: dict[Any, Any] | list[str],
+    graph_type: str | tuple[str, str, str],
+) -> dict[str, Any]:
+    """
+    Return the geometry columns recorded for one node or edge type.
+
+    Heterogeneous graphs from earlier versions carry no such record.
+
+    Parameters
+    ----------
+    columns : dict or list[str]
+        Geometry column metadata of a heterogeneous graph.
+    graph_type : str or tuple[str, str, str]
+        Node or edge type to look up.
+
+    Returns
+    -------
+    dict[str, Any]
+        CRS keyed by geometry column name; empty when nothing was recorded.
+    """
+    return columns.get(graph_type, {}) if isinstance(columns, dict) else {}
+
+
+def _restore_geometry_columns(
+    gdf: gpd.GeoDataFrame,
+    columns: dict[str, Any] | list[str],
+    crs: object,
+) -> gpd.GeoDataFrame:
+    """
+    Restore the geometry type and CRS of the recorded columns in place.
+
+    Graph attributes hold plain shapely objects, so the column types are lost
+    until they are converted back.
+
+    Parameters
+    ----------
+    gdf : geopandas.GeoDataFrame
+        GeoDataFrame rebuilt from graph attributes.
+    columns : dict[str, Any] or list[str]
+        CRS keyed by geometry column name, or a list of names that all use ``crs``.
+    crs : object
+        CRS of the active ``geometry`` column.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The same GeoDataFrame.
+    """
+    for col in columns:
+        if col in gdf.columns:
+            own_crs = columns[col] if isinstance(columns, dict) and col != "geometry" else crs
+            gdf[col] = gpd.GeoSeries(gdf[col], crs=own_crs)
+    return gdf
 
 
 def _edges_lack_geometry(edges: gpd.GeoDataFrame | None) -> bool:
