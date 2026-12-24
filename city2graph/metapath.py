@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import NamedTuple
 from typing import cast
 
 if TYPE_CHECKING:
@@ -140,11 +141,7 @@ def add_metapaths(
     edge_attrs = _normalize_edge_attrs(edge_attr)
     aggregation = _resolve_edge_attr_agg(edge_attr_agg)
 
-    updated_edges = dict(edges_dict)
-    metapath_metadata: dict[tuple[str, str, str], dict[str, object]] = {}
-
     edge_key, result_gdf, metadata_entry = _materialize_metapath(
-        mp_index=0,
         metapath=sequence,
         nodes=nodes_dict,
         edges=edges_dict,
@@ -153,16 +150,14 @@ def add_metapaths(
         aggregation=aggregation,
         new_relation_name=new_relation_name,
     )
-    updated_edges[edge_key] = result_gdf
-    metapath_metadata[edge_key] = metadata_entry
 
     return _finalize_metapath_result(
         nodes_dict,
-        updated_edges,
+        {**edges_dict, edge_key: result_gdf},
         as_nx,
         multigraph,
         directed,
-        metapath_metadata,
+        {edge_key: metadata_entry},
     )
 
 
@@ -254,65 +249,39 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
         return _return_original_graph(graph, as_nx, directed, multigraph)
 
     relation_name = new_relation_name or f"connected_within_{min_threshold}_{threshold}"
-    target_edge_type_tuple = (endpoint_type, relation_name, endpoint_type)
+    target_edge_type = (endpoint_type, relation_name, endpoint_type)
 
-    # Prepare data for sparse matrix construction
-    (
-        idx_to_node,
-        endpoint_indices,
-        row_indices,
-        col_indices,
-        data,
-        num_nodes,
-    ) = _prepare_sparse_graph_data(graph, endpoint_type, edge_types, weight)
-
-    if not data:
+    search_graph = _build_search_graph(graph, endpoint_type, edge_types, weight)
+    if search_graph is None:
         return _return_original_graph(graph, as_nx, directed, multigraph)
 
-    if not endpoint_indices:
+    if not search_graph.endpoints:
         logger.warning("No nodes of type '%s' found.", endpoint_type)
         return _return_original_graph(graph, as_nx, directed, multigraph)
 
-    # Build sparse matrix
-    costs = pd.DataFrame({"source": row_indices, "target": col_indices, "cost": data})
-    costs = costs.groupby(["source", "target"], as_index=False, sort=False)[["cost"]].min()
-    adj_matrix = sparse.csr_matrix(
-        (costs["cost"].to_numpy(), (costs["source"].to_numpy(), costs["target"].to_numpy())),
-        shape=(num_nodes, num_nodes),
-    )
-
     # Consume bounded source batches before computing the next one.
     dist_rows = _weighted_distance_rows(
-        adj_matrix,
-        endpoint_indices,
+        search_graph.adjacency,
+        search_graph.endpoints,
         directed or (isinstance(graph, nx.Graph) and graph.is_directed()),
         threshold,
     )
-
-    # Extract metapath edges
     new_edges_data = _extract_metapath_edges(
-        dist_rows,
-        endpoint_indices,
-        idx_to_node,
-        min_threshold,
-        threshold,
-        graph,
-        directed,
-        target_edge_type_tuple,
-        weight,
+        dist_rows, search_graph, min_threshold, threshold, directed, target_edge_type, weight
     )
 
-    # Construct and return result
-    return _construct_metapath_result(
-        graph,
-        new_edges_data,
-        as_nx,
-        directed,
-        multigraph,
-        target_edge_type_tuple,
-        weight,
-        endpoint_type,
-    )
+    result = _return_original_graph(graph, as_nx, directed, multigraph)
+    if not isinstance(result, tuple):
+        # The input graph is never modified.
+        nx_graph = graph.copy() if isinstance(graph, nx.Graph) else result
+        return _add_edges_to_nx_graph(nx_graph, new_edges_data, target_edge_type, weight)
+
+    nodes_dict, edges_dict = result
+    if not new_edges_data:
+        return nodes_dict, edges_dict
+
+    new_gdf = _create_edge_gdf_from_data(new_edges_data, nodes_dict[endpoint_type], weight)
+    return nodes_dict, {**edges_dict, target_edge_type: new_gdf}
 
 
 # -----------------------------------------------------------------------------
@@ -377,19 +346,13 @@ def _ensure_hetero_dict(
             raise TypeError(msg)
 
         if raw_edges is None:
-            empty_edges: dict[tuple[str, str, str], gpd.GeoDataFrame] = {}
-            return nodes_dict, empty_edges
+            return nodes_dict, {}
 
         if not isinstance(raw_edges, dict):
             msg = "edges_dict must be a dictionary"
             raise TypeError(msg)
 
-        normalized_edges = cast(
-            "dict[tuple[str, str, str], gpd.GeoDataFrame]",
-            raw_edges,
-        )
-
-        return nodes_dict, normalized_edges
+        return nodes_dict, raw_edges
 
     if isinstance(graph, (nx.Graph, nx.MultiGraph, nx.DiGraph, nx.MultiDiGraph)):
         validate_nx(graph)
@@ -406,11 +369,7 @@ def _ensure_hetero_dict(
             msg = "add_metapaths requires a heterogeneous graph with typed edges"
             raise TypeError(msg)
 
-        normalized_edges_graph = cast(
-            "dict[tuple[str, str, str], gpd.GeoDataFrame]",
-            edges_data,
-        )
-        return nodes_data, normalized_edges_graph
+        return nodes_data, edges_data
 
     msg = "Unsupported graph input type for add_metapaths"
     raise TypeError(msg)
@@ -664,7 +623,6 @@ def _normalize_edge_attrs(edge_attr: str | list[str] | None) -> list[str] | None
 
 def _materialize_metapath(
     *,
-    mp_index: int,
     metapath: list[tuple[str, str, str]],
     nodes: dict[str, gpd.GeoDataFrame],
     edges: dict[tuple[str, str, str], gpd.GeoDataFrame],
@@ -680,8 +638,6 @@ def _materialize_metapath(
 
     Parameters
     ----------
-    mp_index : int
-        Index of the metapath.
     metapath : list[tuple[str, str, str]]
         List of edge types defining the metapath.
     nodes : dict[str, geopandas.GeoDataFrame]
@@ -709,17 +665,15 @@ def _materialize_metapath(
     start_type = metapath[0][0]
     end_type = metapath[-1][-1]
 
-    if new_relation_name is not None:
-        edge_key = (start_type, new_relation_name, end_type)
-    else:
-        edge_key = (start_type, f"metapath_{mp_index}", end_type)
+    relation_name = "metapath_0" if new_relation_name is None else new_relation_name
+    edge_key = (start_type, relation_name, end_type)
     metadata = {
         "metapath_spec": tuple(metapath),
         "edge_attr": None if edge_attrs is None else tuple(edge_attrs),
         "edge_attr_agg": aggregation.tag,
     }
 
-    # 1. Build canonical frames for each hop
+    # Build canonical frames for each hop
     frames: list[pd.DataFrame] = []
     hop_edge_sigs: list[list[object]] | None = None if directed else []
     start_index_name = f"{start_type}_id"
@@ -746,67 +700,29 @@ def _materialize_metapath(
             reversed_lookup=reversed_lookup,
             edge_attrs=edge_attrs,
         )
-        if frame.empty:
-            return (
-                edge_key,
-                _empty_metapath_gdf(
-                    nodes, start_type, end_type, edge_attrs, start_index_name, end_index_name
-                ),
-                metadata,
-            )
         frames.append(frame)
+        if frame.empty:
+            break
 
+    if frames[-1].empty:
+        aggregated = _empty_metapath_frame(edge_attrs, start_index_name, end_index_name)
     # Associative directed counts and exact integer attributes can be collapsed
     # after each hop. Other reducers retain the original path-level semantics.
-    if directed and _can_compact_paths(frames, edge_attrs, aggregation):
+    elif directed and _can_compact_paths(frames, edge_attrs, aggregation):
         aggregated = _compact_paths(
             frames, edge_attrs, aggregation, start_index_name, end_index_name
         )
     else:
-        joined = frames[0]
-        for idx in range(1, len(frames)):
-            joined = joined.merge(
-                frames[idx],
-                left_on=f"dst_{idx - 1}",
-                right_on=f"src_{idx}",
-                how="inner",
-                suffixes=("", "_right"),
-            )
-            # src_{idx} duplicates dst_{idx - 1}; the dst_* columns are kept as the
-            # intermediate nodes of each path.
-            joined = joined.drop(columns=[f"src_{idx}"])
-
-            if joined.empty:
-                return (
-                    edge_key,
-                    _empty_metapath_gdf(
-                        nodes, start_type, end_type, edge_attrs, start_index_name, end_index_name
-                    ),
-                    metadata,
-                )
-
         aggregated = _aggregate_paths(
-            joined,
-            step_count=len(frames),
-            edge_attrs=edge_attrs,
-            aggregation=aggregation,
-            start_index_name=start_index_name,
-            end_index_name=end_index_name,
-            directed=directed,
-            hop_edge_sigs=hop_edge_sigs,
+            frames, edge_attrs, aggregation, start_index_name, end_index_name, hop_edge_sigs
         )
 
     if aggregated.empty:
-        return (
-            edge_key,
-            _empty_metapath_gdf(
-                nodes, start_type, end_type, edge_attrs, start_index_name, end_index_name
-            ),
-            metadata,
+        result = _empty_metapath_gdf(
+            nodes, start_type, end_type, edge_attrs, start_index_name, end_index_name
         )
-
-    # 4. Attach geometry
-    result = _attach_metapath_geometry(aggregated, nodes, start_type, end_type)
+    else:
+        result = _attach_metapath_geometry(aggregated, nodes, start_type, end_type)
     return edge_key, result, metadata
 
 
@@ -1024,18 +940,15 @@ def _build_hop_frame(
 
 
 def _aggregate_paths(
-    combined: pd.DataFrame,
-    *,
-    step_count: int,
+    frames: list[pd.DataFrame],
     edge_attrs: list[str] | None,
     aggregation: _EdgeAttrAggregation,
     start_index_name: str,
     end_index_name: str,
-    directed: bool,
-    hop_edge_sigs: list[list[object]] | None = None,
+    hop_edge_sigs: list[list[object]] | None,
 ) -> pd.DataFrame:
     """
-    Group joined paths into terminal node pairs with aggregated weights.
+    Join the hops into paths and group them into terminal node pairs.
 
     Aggregates weights and optional attributes for each path. Path node and
     edge sequences are only materialised here, once, for the undirected
@@ -1043,10 +956,8 @@ def _aggregate_paths(
 
     Parameters
     ----------
-    combined : pandas.DataFrame
-        DataFrame containing all joined paths.
-    step_count : int
-        Number of steps in the metapath.
+    frames : list[pandas.DataFrame]
+        Canonical hop tables.
     edge_attrs : list[str] or None
         List of edge attributes to aggregate.
     aggregation : _EdgeAttrAggregation
@@ -1055,17 +966,32 @@ def _aggregate_paths(
         Name of the start node index.
     end_index_name : str
         Name of the end node index.
-    directed : bool
-        Whether the metapath should preserve edge orientation.
     hop_edge_sigs : list[list[object]] or None
         Canonicalised edge identifiers per hop, indexed by the ``epos_*``
-        columns of ``combined``. Required when ``directed`` is ``False``.
+        columns of ``frames``. ``None`` preserves the edge orientation.
 
     Returns
     -------
     pandas.DataFrame
         Aggregated DataFrame with weights.
     """
+    combined = frames[0]
+    for idx in range(1, len(frames)):
+        combined = combined.merge(
+            frames[idx],
+            left_on=f"dst_{idx - 1}",
+            right_on=f"src_{idx}",
+            how="inner",
+            suffixes=("", "_right"),
+        )
+        # src_{idx} duplicates dst_{idx - 1}; the dst_* columns are kept as the
+        # intermediate nodes of each path.
+        combined = combined.drop(columns=[f"src_{idx}"])
+
+        if combined.empty:
+            return _empty_metapath_frame(edge_attrs, start_index_name, end_index_name)
+
+    step_count = len(frames)
     src_col = "src_0"
     dst_col = f"dst_{step_count - 1}"
 
@@ -1079,14 +1005,14 @@ def _aggregate_paths(
         "weight": np.ones(len(combined), dtype=float),
     }
 
-    if not directed:
+    if hop_edge_sigs is not None:
         node_columns = [src_col] + [f"dst_{i}" for i in range(step_count)]
         path_nodes = zip(*(combined[col].to_numpy() for col in node_columns), strict=False)
         canonical_paths = [_canonicalize_undirected_sequence(path) for path in path_nodes]
         edge_paths = zip(
             *(
                 [sigs[pos] for pos in combined[f"epos_{i}"].to_numpy()]
-                for i, sigs in enumerate(hop_edge_sigs or [])
+                for i, sigs in enumerate(hop_edge_sigs)
             ),
             strict=False,
         )
@@ -1097,23 +1023,15 @@ def _aggregate_paths(
         workload_data["dst"] = [path[-1] for path in canonical_paths]
         workload_data["path_signature"] = canonical_edge_paths
 
-    if edge_attrs:
-        for attr in edge_attrs:
-            # Collect columns for this attribute across all steps
-            step_columns = [
-                f"{attr}_step{i}"
-                for i in range(step_count)
-                if f"{attr}_step{i}" in combined.columns
-            ]
-
-            # Row reduction (e.g. sum of times along the path)
-            block = combined[step_columns]
-            workload_data[attr] = aggregation.row_reducer(block).to_numpy()
-            agg_map[attr] = aggregation.group_reducer
+    for attr in edge_attrs or []:
+        # Row reduction (e.g. sum of times along the path)
+        block = combined[[f"{attr}_step{i}" for i in range(step_count)]]
+        workload_data[attr] = aggregation.row_reducer(block).to_numpy()
+        agg_map[attr] = aggregation.group_reducer
 
     workload = pd.DataFrame(workload_data)
 
-    if not directed:
+    if hop_edge_sigs is not None:
         workload = workload.drop_duplicates(subset=["path_signature"], keep="first")
 
     # Group by terminal nodes and aggregate (e.g. sum of weights = number of paths)
@@ -1497,7 +1415,20 @@ def _return_original_graph(
     return graph if as_nx else nx_to_gdf(graph)
 
 
-def _prepare_sparse_graph_data(
+class _SearchGraph(NamedTuple):
+    """
+    Sparse graph for the shortest-path search.
+
+    Nodes are represented by their position in the adjacency matrix.
+    """
+
+    adjacency: sparse.csr_matrix
+    endpoints: list[int]
+    # Node id in the input graph and original node id, by position.
+    node_ids: list[tuple[object, object]]
+
+
+def _build_search_graph(
     graph: (
         tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]]
         | nx.Graph
@@ -1506,18 +1437,11 @@ def _prepare_sparse_graph_data(
     endpoint_type: str,
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
-) -> tuple[
-    dict[int, object],
-    list[int],
-    list[int],
-    list[int],
-    list[float],
-    int,
-]:
+) -> _SearchGraph | None:
     """
-    Prepare sparse graph data by delegating to appropriate handler.
+    Build the sparse graph used to search for endpoint pairs.
 
-    Dispatches to GeoDataFrame or NetworkX specific handler based on input type.
+    Parallel edges are reduced to their lowest cost.
 
     Parameters
     ----------
@@ -1532,189 +1456,122 @@ def _prepare_sparse_graph_data(
 
     Returns
     -------
-    tuple
-        Six-element tuple containing the node mapping, indices, and edge data.
+    _SearchGraph or None
+        Adjacency matrix with the endpoint positions and node ids, or None if the
+        graph has no edges to traverse.
     """
+    # Each node is given as its key, its type and its pair of node ids.
+    nodes: Iterable[tuple[object, object, tuple[object, object]]]
     if isinstance(graph, tuple):
-        return _prepare_graph_data_from_gdf(graph, endpoint_type, edge_types, weight)
-    return _prepare_graph_data_from_nx(graph, endpoint_type, edge_types, weight)
+        nodes_dict, edges_dict = graph
+        nodes = (
+            ((node_type, node_id), node_type, (node_id, node_id))
+            for node_type, gdf in nodes_dict.items()
+            for node_id in gdf.index
+        )
+        edges = _weighted_edges_from_gdf(edges_dict, edge_types, weight)
+    else:
+        nodes = (
+            (node, attrs.get("node_type"), (node, attrs.get("_original_index", node)))
+            for node, attrs in graph.nodes(data=True)
+        )
+        edges = _weighted_edges_from_nx(graph, edge_types, weight)
+
+    positions: dict[object, int] = {}
+    node_ids: list[tuple[object, object]] = []
+    endpoints: list[int] = []
+    for key, node_type, ids in nodes:
+        if key not in positions:
+            positions[key] = len(positions)
+            node_ids.append(ids)
+        if node_type == endpoint_type:
+            endpoints.append(positions[key])
+
+    costs = pd.DataFrame(
+        ((positions[u], positions[v], float(cost)) for u, v, cost in edges),
+        columns=["source", "target", "cost"],
+    )
+    if costs.empty:
+        return None
+
+    costs = costs.groupby(["source", "target"], as_index=False, sort=False)[["cost"]].min()
+    adjacency = sparse.csr_matrix(
+        (costs["cost"].to_numpy(), (costs["source"].to_numpy(), costs["target"].to_numpy())),
+        shape=(len(positions), len(positions)),
+    )
+    return _SearchGraph(adjacency, endpoints, node_ids)
 
 
-def _prepare_graph_data_from_gdf(
-    graph: tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]],
-    endpoint_type: str,
+def _weighted_edges_from_gdf(
+    edges_dict: dict[tuple[str, str, str], gpd.GeoDataFrame],
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
-) -> tuple[
-    dict[int, object],
-    list[int],
-    list[int],
-    list[int],
-    list[float],
-    int,
-]:
+) -> Iterator[tuple[object, object, Any]]:
     """
-    Build sparse graph data from GeoDataFrame tuple.
+    Yield the weighted edges of typed edge GeoDataFrames.
 
-    Extracts node indices and edge weights from GeoDataFrame dictionaries.
+    Node keys combine the node type with the node id, as ids can repeat across types.
 
     Parameters
     ----------
-    graph : tuple[dict[str, GeoDataFrame], dict[tuple[str, str, str], GeoDataFrame]]
-        Input graph as GeoDataFrame tuple.
-    endpoint_type : str
-        Node type to identify as endpoints.
+    edges_dict : dict[tuple[str, str, str], geopandas.GeoDataFrame]
+        Dictionary of edge GeoDataFrames.
     edge_types : list[tuple[str, str, str]] or None
         Edge types to include in traversal.
     weight : str
         Edge attribute to use as weight.
 
-    Returns
-    -------
-    tuple
-        Six-element tuple containing the node mapping, indices, and edge data.
+    Yields
+    ------
+    tuple[object, object, Any]
+        Source key, target key and weight.
     """
-    nodes_dict, edges_dict = graph
-    node_to_idx: dict[object, int] = {}
-    idx_to_node: dict[int, object] = {}
-    endpoint_indices: list[int] = []
-    row_indices: list[int] = []
-    col_indices: list[int] = []
-    data: list[float] = []
-    current_idx = 0
-
-    # Build node index
-    for n_type, gdf in nodes_dict.items():
-        for node_id in gdf.index:
-            key = (n_type, node_id)
-            if key not in node_to_idx:
-                node_to_idx[key] = current_idx
-                idx_to_node[current_idx] = key
-                current_idx += 1
-
-            if n_type == endpoint_type:
-                endpoint_indices.append(node_to_idx[key])
-
-    # Collect edges
-    for e_type, gdf in edges_dict.items():
-        if edge_types and e_type not in edge_types:
+    for edge_type, gdf in edges_dict.items():
+        if edge_types and edge_type not in edge_types:
             continue
 
-        src_type, _, dst_type = e_type
+        src_type, _, dst_type = edge_type
         us = gdf.index.get_level_values(0)
         vs = gdf.index.get_level_values(1)
-        ws = gdf[weight].to_numpy()
-
-        for u, v, w in zip(us, vs, ws, strict=False):
-            u_key = (src_type, u)
-            v_key = (dst_type, v)
-            u_idx = node_to_idx[u_key]
-            v_idx = node_to_idx[v_key]
-            w_val = float(w)
-
-            row_indices.append(u_idx)
-            col_indices.append(v_idx)
-            data.append(w_val)
-
-    return (
-        idx_to_node,
-        endpoint_indices,
-        row_indices,
-        col_indices,
-        data,
-        current_idx,
-    )
+        for u, v, cost in zip(us, vs, gdf[weight].to_numpy(), strict=False):
+            yield (src_type, u), (dst_type, v), cost
 
 
-def _prepare_graph_data_from_nx(
+def _weighted_edges_from_nx(
     graph: nx.Graph | nx.MultiGraph,
-    endpoint_type: str,
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
-) -> tuple[
-    dict[int, object],
-    list[int],
-    list[int],
-    list[int],
-    list[float],
-    int,
-]:
+) -> Iterator[tuple[object, object, Any]]:
     """
-    Build sparse graph data from NetworkX graph.
+    Yield the weighted edges of a NetworkX graph.
 
-    Extracts node indices and edge weights from NetworkX graph structure.
+    Parallel edges are reduced here, where a leading NaN cost is kept.
 
     Parameters
     ----------
     graph : networkx.Graph or networkx.MultiGraph
         Input NetworkX graph.
-    endpoint_type : str
-        Node type to identify as endpoints.
     edge_types : list[tuple[str, str, str]] or None
         Edge types to include in traversal.
     weight : str
         Edge attribute to use as weight.
 
-    Returns
-    -------
-    tuple
-        Six-element tuple containing the node mapping, indices, and edge data.
+    Yields
+    ------
+    tuple[object, object, Any]
+        Source node, target node and weight.
     """
-    node_to_idx: dict[object, int] = {}
-    idx_to_node: dict[int, object] = {}
-    endpoint_indices: list[int] = []
-    row_indices: list[int] = []
-    col_indices: list[int] = []
-    data: list[float] = []
-    current_idx = 0
-
-    # Build node index
-    for n, d in graph.nodes(data=True):
-        if n not in node_to_idx:
-            node_to_idx[n] = current_idx
-            idx_to_node[current_idx] = n
-            current_idx += 1
-
-        if d.get("node_type") == endpoint_type:
-            endpoint_indices.append(node_to_idx[n])
-
-    edges_iter = (
-        graph.edges(data=True, keys=True) if graph.is_multigraph() else graph.edges(data=True)
-    )
-
-    min_weights: dict[tuple[int, int], float] = {}
-
-    for edge in edges_iter:
-        if graph.is_multigraph():
-            u, v, _, d = edge
-        else:
-            u, v, d = edge
-
-        if edge_types and d.get("edge_type") not in edge_types:
+    lowest: dict[tuple[object, object], float] = {}
+    for u, v, attrs in graph.edges(data=True):
+        if edge_types and attrs.get("edge_type") not in edge_types:
             continue
 
-        w_val = d.get(weight)
-        u_idx = node_to_idx[u]
-        v_idx = node_to_idx[v]
-        w_float = float(w_val)
+        cost = float(attrs.get(weight))
+        if (u, v) not in lowest or cost < lowest[u, v]:
+            lowest[u, v] = cost
 
-        pair = (u_idx, v_idx)
-        if pair not in min_weights or w_float < min_weights[pair]:
-            min_weights[pair] = w_float
-
-    for (u_idx, v_idx), w in min_weights.items():
-        row_indices.append(u_idx)
-        col_indices.append(v_idx)
-        data.append(w)
-
-    return (
-        idx_to_node,
-        endpoint_indices,
-        row_indices,
-        col_indices,
-        data,
-        current_idx,
-    )
+    for (u, v), cost in lowest.items():
+        yield u, v, cost
 
 
 def _weighted_distance_rows(
@@ -1752,39 +1609,29 @@ def _weighted_distance_rows(
 
 
 def _extract_metapath_edges(
-    dist_matrix: Iterable[np.ndarray],
-    endpoint_indices: list[int],
-    idx_to_node: dict[int, object],
+    dist_rows: Iterable[np.ndarray],
+    search_graph: _SearchGraph,
     min_threshold: float,
     threshold: float,
-    graph: (
-        tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]]
-        | nx.Graph
-        | nx.MultiGraph
-    ),
     directed: bool,
     target_edge_type: tuple[str, str, str],
     weight: str,
 ) -> list[dict[str, Any]]:
     """
-    Extract metapath edges from Dijkstra distance matrix.
+    Extract metapath edges from Dijkstra distance rows.
 
     Filters distances and creates edge records for valid connections.
 
     Parameters
     ----------
-    dist_matrix : Iterable[numpy.ndarray]
+    dist_rows : Iterable[numpy.ndarray]
         Distance rows yielded in endpoint order by Dijkstra batches.
-    endpoint_indices : list[int]
-        Indices of endpoint nodes.
-    idx_to_node : dict[int, object]
-        Mapping from indices to node keys.
+    search_graph : _SearchGraph
+        Graph the distances were computed on.
     min_threshold : float
         Minimum distance threshold.
     threshold : float
         Maximum distance threshold.
-    graph : tuple or networkx.Graph or networkx.MultiGraph
-        Original input graph for node attribute lookup.
     directed : bool
         Whether graph is directed.
     target_edge_type : tuple[str, str, str]
@@ -1798,12 +1645,12 @@ def _extract_metapath_edges(
         List of edge data dictionaries.
     """
     new_edges_data = []
-    endpoint_indices_arr = np.array(endpoint_indices)
+    endpoints = np.array(search_graph.endpoints)
+    endpoint_ids = [search_graph.node_ids[position] for position in search_graph.endpoints]
     seen_pairs: set[tuple[object, object]] = set()
 
-    for i, (start_idx, dists) in enumerate(zip(endpoint_indices, dist_matrix, strict=True)):
-        dists_to_endpoints = dists[endpoint_indices_arr]
-
+    for i, dists in enumerate(dist_rows):
+        dists_to_endpoints = dists[endpoints]
         valid_mask = (
             (dists_to_endpoints >= min_threshold)
             & (dists_to_endpoints <= threshold)
@@ -1811,54 +1658,27 @@ def _extract_metapath_edges(
         )
         valid_mask[i] = False
 
-        valid_target_indices_in_endpoints = np.where(valid_mask)[0]
+        for j in np.flatnonzero(valid_mask):
+            (start_node, start_orig), (end_node, end_orig) = endpoint_ids[i], endpoint_ids[j]
 
-        if valid_target_indices_in_endpoints.size > 0:
-            start_node_key = idx_to_node[start_idx]
+            if not directed:
+                if _stable_value_key(start_orig) > _stable_value_key(end_orig):
+                    start_node, end_node = end_node, start_node
+                    start_orig, end_orig = end_orig, start_orig
 
-            for target_idx_in_endpoints in valid_target_indices_in_endpoints:
-                target_idx = endpoint_indices[target_idx_in_endpoints]
-                dist = dists_to_endpoints[target_idx_in_endpoints]
-                end_node_key = idx_to_node[target_idx]
+                if (start_orig, end_orig) in seen_pairs:
+                    continue
+                seen_pairs.add((start_orig, end_orig))
 
-                if isinstance(graph, tuple):
-                    start_node = cast("tuple[str, object]", start_node_key)[1]
-                    end_node = cast("tuple[str, object]", end_node_key)[1]
-                else:
-                    start_node = start_node_key
-                    end_node = end_node_key
-
-                start_orig = start_node
-                end_orig = end_node
-
-                if isinstance(graph, (nx.Graph, nx.MultiGraph)):
-                    start_orig = graph.nodes[start_node].get("_original_index", start_node)
-                    end_orig = graph.nodes[end_node].get("_original_index", end_node)
-
-                if not directed:
-                    start_key = (type(start_orig).__name__, repr(start_orig))
-                    end_key = (type(end_orig).__name__, repr(end_orig))
-
-                    if start_key > end_key:
-                        start_node, end_node = end_node, start_node
-                        start_orig, end_orig = end_orig, start_orig
-
-                    canonical_pair = (start_orig, end_orig)
-                    if canonical_pair in seen_pairs:
-                        continue
-                    seen_pairs.add(canonical_pair)
-
-                orig_edge_index = (start_orig, end_orig)
-
-                new_edges_data.append(
-                    {
-                        "u": start_node,
-                        "v": end_node,
-                        weight: float(dist),
-                        "edge_type": target_edge_type,
-                        "_original_edge_index": orig_edge_index,
-                    }
-                )
+            new_edges_data.append(
+                {
+                    "u": start_node,
+                    "v": end_node,
+                    weight: float(dists_to_endpoints[j]),
+                    "edge_type": target_edge_type,
+                    "_original_edge_index": (start_orig, end_orig),
+                }
+            )
     return new_edges_data
 
 
@@ -1961,81 +1781,3 @@ def _create_edge_gdf_from_data(
     new_gdf.index.names = ["u", "v"]
 
     return new_gdf
-
-
-def _construct_metapath_result(
-    graph: (
-        tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]]
-        | nx.Graph
-        | nx.MultiGraph
-    ),
-    new_edges_data: list[dict[str, Any]],
-    as_nx: bool,
-    directed: bool,
-    multigraph: bool,
-    target_edge_type: tuple[str, str, str],
-    weight: str,
-    endpoint_type: str,
-) -> (
-    nx.Graph
-    | nx.MultiGraph
-    | tuple[
-        dict[str, gpd.GeoDataFrame],
-        dict[tuple[str, str, str], gpd.GeoDataFrame],
-    ]
-):
-    """
-    Construct the result graph with metapath edges added.
-
-    Adds new edges to the graph in NetworkX or GeoDataFrame format.
-
-    Parameters
-    ----------
-    graph : tuple or networkx.Graph or networkx.MultiGraph
-        Original input graph.
-    new_edges_data : list[dict[str, Any]]
-        List of new edge data to add.
-    as_nx : bool
-        Whether to return NetworkX format.
-    directed : bool
-        Whether graph is directed.
-    multigraph : bool
-        Whether to use MultiGraph format.
-    target_edge_type : tuple[str, str, str]
-        Edge type for new metapath edges.
-    weight : str
-        Edge weight attribute name.
-    endpoint_type : str
-        Node type of endpoints.
-
-    Returns
-    -------
-    nx.Graph or nx.MultiGraph or tuple
-        Graph with metapath edges added.
-    """
-    if as_nx:
-        # Convert to NetworkX if needed
-        if isinstance(graph, tuple):
-            nodes_dict_in, edges_dict_in = graph
-            nx_graph = gdf_to_nx(
-                nodes_dict_in, edges_dict_in, directed=directed, multigraph=multigraph
-            )
-        else:
-            nx_graph = graph.copy()
-
-        # Add edges to NetworkX graph
-        return _add_edges_to_nx_graph(nx_graph, new_edges_data, target_edge_type, weight)
-
-    # Return as GeoDataFrame tuple
-    if isinstance(graph, tuple):
-        nodes_dict, edges_dict = graph
-    else:
-        nodes_dict, edges_dict = nx_to_gdf(graph)
-
-    if not new_edges_data:
-        return nodes_dict, edges_dict
-
-    # Create GeoDataFrame for new edges
-    endpoint_gdf = nodes_dict[endpoint_type]
-    new_gdf = _create_edge_gdf_from_data(new_edges_data, endpoint_gdf, weight)
-    return nodes_dict, {**edges_dict, target_edge_type: new_gdf}
