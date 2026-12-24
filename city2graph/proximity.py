@@ -793,34 +793,6 @@ class DistanceMetric:
                 msg = f"CRS mismatch between inputs and network: {crs} != {self.network_gdf.crs}"
                 raise ValueError(msg)
 
-    def matrix(self, coords: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
-        """
-        Compute a distance matrix that matches the configured metric.
-
-        This method dispatches to the appropriate helper and therefore hides
-        metric-specific implementation details from callers.
-
-        Parameters
-        ----------
-        coords : npt.NDArray[np.floating]
-            Array of coordinates.
-
-        Returns
-        -------
-        npt.NDArray[np.floating]
-            Distance matrix.
-
-        Raises
-        ------
-        ValueError
-            If the metric is unknown.
-        """
-        if self.name == "manhattan":
-            return self._manhattan_dm(coords)
-        if self.name == "network":
-            return self._network_dm(coords)
-        return self._euclidean_dm(coords)
-
     def _get_network_support(
         self,
     ) -> tuple[nx.Graph, dict[Any, tuple[float, float]], npt.NDArray[np.floating], list[Any], str]:
@@ -1060,85 +1032,6 @@ class DistanceMetric:
             return "euclidean"
         return metric.lower()
 
-    @staticmethod
-    def _euclidean_dm(coords: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
-        """
-        Compute a dense pairwise Euclidean distance matrix.
-
-        This routine is a thin wrapper around :func:`scipy.spatial.distance.pdist`
-        that guarantees a NumPy matrix suitable for subsequent graph construction.
-
-        Parameters
-        ----------
-        coords : numpy.typing.NDArray[np.floating]
-            Array of point coordinates shaped as (n_samples, 2).
-
-        Returns
-        -------
-        numpy.typing.NDArray[np.floating]
-            Symmetric matrix of Euclidean distances.
-        """
-        return cast("npt.NDArray[np.floating]", sdist.squareform(sdist.pdist(coords)))
-
-    @staticmethod
-    def _manhattan_dm(coords: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
-        """
-        Compute a dense pairwise Manhattan (city-block) distance matrix.
-
-        The resulting matrix matches the shape of the Euclidean counterpart but
-        uses the L1 norm, which is often preferred in rectilinear grids.
-
-        Parameters
-        ----------
-        coords : numpy.typing.NDArray[np.floating]
-            Array of point coordinates shaped as (n_samples, 2).
-
-        Returns
-        -------
-        numpy.typing.NDArray[np.floating]
-            Symmetric matrix of Manhattan distances.
-        """
-        return cast(
-            "npt.NDArray[np.floating]", sdist.squareform(sdist.pdist(coords, metric="cityblock"))
-        )
-
-    def _network_dm(self, coords: npt.NDArray[np.floating]) -> npt.NDArray[np.floating]:
-        """
-        Compute a network-based distance matrix using shortest paths.
-
-        The routine projects sample points onto the auxiliary network, runs a
-        Dijkstra traversal between nearest nodes, and backfills the distances.
-
-        Parameters
-        ----------
-        coords : npt.NDArray[np.floating]
-            Array of coordinates.
-
-        Returns
-        -------
-        npt.NDArray[np.floating]
-            Network distance matrix.
-        """
-        net_nx, _pos, _net_coords, _net_ids, weight_attr = self._get_network_support()
-
-        # Map sample points to nearest network nodes
-        nearest = self._snap_to_network(coords)
-
-        # Pre-allocate distance matrix
-        n = len(coords)
-        dm: npt.NDArray[np.floating] = np.full((n, n), np.inf)
-        np.fill_diagonal(dm, 0)
-
-        # Calculate all-pairs shortest paths
-        use_weight = weight_attr
-
-        for i in range(n):
-            lengths = nx.single_source_dijkstra_path_length(net_nx, nearest[i], weight=use_weight)
-            for j in range(i + 1, n):
-                dist = lengths.get(nearest[j], np.inf)
-                dm[i, j] = dm[j, i] = dist
-        return dm
-
 
 class GraphBuilder:
     """
@@ -1181,7 +1074,6 @@ class GraphBuilder:
         self.G = nx.DiGraph() if directed else nx.Graph()
         self.coords: npt.NDArray[np.floating] | None = None
         self.node_ids: list[Any] | None = None
-        self.dm: npt.NDArray[np.floating] | None = None
         self.network_cutoff: float | None = None
 
     def prepare_nodes(self, geometry: gpd.GeoSeries | None = None) -> None:
@@ -1218,17 +1110,6 @@ class GraphBuilder:
 
         # Validate metric against CRS
         self.metric.validate(self.gdf.crs)
-
-    def compute_distance_matrix(self) -> None:
-        """
-        Compute and cache distance matrix.
-
-        This method computes the pairwise distance matrix between all nodes
-        using the configured distance metric.
-        """
-        assert self.coords is not None
-
-        self.dm = self.metric.matrix(self.coords)
 
     def add_edges(self, edges: list[EdgePair] | set[EdgePair]) -> None:
         """
@@ -1298,12 +1179,8 @@ class GraphBuilder:
                     LineString([(p1[i][0], p1[i][1]), (p2[i][0], p1[i][1]), (p2[i][0], p2[i][1])])
                 )
         else:  # Euclidean
-            if self.dm is not None:
-                for u, v in edges:
-                    weights.append(self.dm[idx_map[u], idx_map[v]])
-            else:
-                d = np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1])
-                weights = d.tolist()
+            d = np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1])
+            weights = d.tolist()
             geoms = [LineString([pt1, pt2]) for pt1, pt2 in zip(p1, p2, strict=False)]
 
         return weights, geoms
@@ -1375,7 +1252,7 @@ class GraphBuilder:
                 dst_nn = nearest[v]
                 cached = selected.get((src_nn, dst_nn))
                 distance, geometry = cached if cached is not None else paths[src_nn, dst_nn]
-                weights[i] = self.dm[idx_map[u], idx_map[v]] if self.dm is not None else distance
+                weights[i] = distance
                 geoms[i] = (
                     geometry
                     if geometry is not None

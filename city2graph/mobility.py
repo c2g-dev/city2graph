@@ -290,9 +290,7 @@ def _validate_od_inputs(
         # weight_cols is required for edgelist inputs (validated above)
         assert weight_cols is not None
         _validate_weights_threshold(
-            cast("pd.DataFrame", od_data),
             weight_cols=weight_cols,
-            _threshold=threshold,
             threshold_col=threshold_col,
         )
 
@@ -547,47 +545,6 @@ def _extract_array_and_ids(
     return arr, cast("pd.Index", zone_ids)
 
 
-def _build_adjacency_mask(
-    arr: np.ndarray,
-    *,
-    include_self_loops: bool,
-    threshold: float | None,
-) -> NDArray[np.bool_]:
-    """
-    Build a boolean mask selecting matrix entries to keep.
-
-    The mask encodes the default thresholding semantics used throughout the
-    module: when ``threshold`` is ``None`` entries strictly greater than 0 are
-    selected, otherwise entries greater than or equal to the provided
-    ``threshold`` are selected. When ``include_self_loops`` is ``False``, the
-    diagonal is set to ``False`` to drop self-loops.
-
-    Parameters
-    ----------
-    arr : numpy.ndarray
-        Square adjacency matrix of weights to be filtered.
-    include_self_loops : bool
-        Whether to keep diagonal entries (self-loops). When ``False``, the
-        diagonal is removed from the mask.
-    threshold : float or None
-        Inclusive minimum value to retain. If ``None``, values must be
-        strictly greater than 0 to be kept.
-
-    Returns
-    -------
-    numpy.ndarray of bool
-        Boolean mask with the same shape as ``arr`` indicating entries that
-        pass the thresholding and self-loop policy.
-    """
-    mask: NDArray[np.bool_] = (arr > 0) if threshold is None else (arr >= threshold)
-    if include_self_loops:
-        return mask.astype(bool, copy=False)
-    # Drop diagonal in-place for clarity
-    mask = mask.astype(bool, copy=False)
-    np.fill_diagonal(mask, val=False)
-    return mask
-
-
 def _apply_threshold(series: pd.Series, *, threshold: float | None) -> pd.Series:
     """
     Return boolean mask for threshold semantics.
@@ -827,7 +784,7 @@ def _adjacency_to_edgelist(
         block = np.nan_to_num(arr[batch], nan=0.0) if nans else arr[batch]
         if not negative:
             negative = bool((block < 0).any())
-        mask = _build_adjacency_mask(block, include_self_loops=True, threshold=threshold)
+        mask = block > 0 if threshold is None else block >= threshold
         if not include_self_loops:
             rows = np.arange(len(block))
             mask[rows, rows + batch.start] = False
@@ -1174,10 +1131,8 @@ def _validate_edgelist_data(
 
 
 def _validate_weights_threshold(
-    _od_edgelist: pd.DataFrame,
     *,
     weight_cols: list[str],
-    _threshold: float | None,
     threshold_col: str | None,
 ) -> None:
     """
@@ -1188,12 +1143,8 @@ def _validate_weights_threshold(
 
     Parameters
     ----------
-    _od_edgelist : pandas.DataFrame
-        Edge list data (unused here; included for signature symmetry).
     weight_cols : list[str] | None
         Weight columns provided by the caller.
-    _threshold : float | None
-        Threshold value.
     threshold_col : str | None
         Name of the column used for thresholding when multiple weights exist.
 

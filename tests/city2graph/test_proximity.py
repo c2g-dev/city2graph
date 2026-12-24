@@ -66,7 +66,7 @@ def network_edges() -> gpd.GeoDataFrame:
     )
 
 
-def _raise_dense_matrix_error(_self: object, _coords: object) -> None:
+def _raise_dense_matrix_error(*_args: object, **_kwargs: object) -> None:
     """Fail the test if any builder materialises a dense distance matrix."""
     msg = "dense distance matrix must not be materialised"
     raise AssertionError(msg)
@@ -814,7 +814,7 @@ class TestWaxmanGraph:
             waxman_graph(small_points, beta=0.3, r0=1.5, distance_metric="network")
 
     def test_waxman_network_crs_mismatch(self, small_points: gpd.GeoDataFrame) -> None:
-        """Waxman with network metric and mismatched CRS raises from _network_dm."""
+        """Waxman with network metric and mismatched CRS raises an error."""
         # Build a tiny network in a different CRS than points
         net = gpd.GeoDataFrame(
             {"geometry": [LineString([(0, 0), (1, 1)])]},
@@ -1625,8 +1625,9 @@ def test_proximity_builders_avoid_dense_matrix(
     builder_name: str,
     metric: str,
 ) -> None:
-    """Graph builders never call DistanceMetric.matrix (regression for issue #190)."""
-    monkeypatch.setattr("city2graph.proximity.DistanceMetric.matrix", _raise_dense_matrix_error)
+    """Graph builders never build all pairwise distances (regression for issue #190)."""
+    monkeypatch.setattr("scipy.spatial.distance.pdist", _raise_dense_matrix_error)
+    monkeypatch.setattr("scipy.spatial.distance.squareform", _raise_dense_matrix_error)
     net = network_edges if metric == "network" else None
     src = small_points.iloc[:2]
     dst = small_points.iloc[2:]

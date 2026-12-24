@@ -249,18 +249,15 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
     elif graph is None:
         msg = "Either 'graph' or 'nodes' (and optionally 'edges') must be provided."
         raise ValueError(msg)
-    # Validate and resolve parameters
-    params = _validate_and_resolve_parameters(
-        new_relation_name, endpoint_type, min_threshold, threshold
-    )
-    if params is None:
+    if endpoint_type is None:
+        logger.warning("endpoint_type not provided.")
         return _return_original_graph(graph, as_nx, directed, multigraph)
 
-    endpoint_type, target_edge_type_tuple = params
+    relation_name = new_relation_name or f"connected_within_{min_threshold}_{threshold}"
+    target_edge_type_tuple = (endpoint_type, relation_name, endpoint_type)
 
     # Prepare data for sparse matrix construction
     (
-        _node_to_idx,
         idx_to_node,
         endpoint_indices,
         row_indices,
@@ -1453,52 +1450,6 @@ def _finalize_metapath_result(
 # -----------------------------------------------------------------------------
 
 
-def _validate_and_resolve_parameters(
-    new_relation_name: str | None,
-    endpoint_type: str | None,
-    min_threshold: float,
-    threshold: float,
-) -> tuple[str, tuple[str, str, str]] | None:
-    """
-    Validate and resolve parameters for metapath connection.
-
-    Validates parameter consistency and constructs the target edge type tuple
-    from the provided parameters.
-
-    Parameters
-    ----------
-    new_relation_name : str | None
-        Target edge relation name.
-    endpoint_type : str | None
-        The node type to connect.
-    min_threshold : float
-        Minimum cost threshold.
-    threshold : float
-        Maximum cost threshold.
-
-    Returns
-    -------
-    tuple[str, tuple[str, str, str]] | None
-        Tuple of (endpoint_type, target_edge_type_tuple) if valid, None otherwise.
-    """
-    resolved_endpoint_type = endpoint_type
-    relation_name = None
-    target_edge_type_tuple = None
-
-    if new_relation_name is not None:
-        relation_name = new_relation_name
-
-    if resolved_endpoint_type is None:
-        logger.warning("endpoint_type not provided.")
-        return None
-
-    if target_edge_type_tuple is None:
-        relation_name = relation_name or f"connected_within_{min_threshold}_{threshold}"
-        target_edge_type_tuple = (resolved_endpoint_type, relation_name, resolved_endpoint_type)
-
-    return resolved_endpoint_type, target_edge_type_tuple
-
-
 def _return_original_graph(
     graph: (
         tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]]
@@ -1556,7 +1507,6 @@ def _prepare_sparse_graph_data(
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
 ) -> tuple[
-    dict[object, int],
     dict[int, object],
     list[int],
     list[int],
@@ -1583,7 +1533,7 @@ def _prepare_sparse_graph_data(
     Returns
     -------
     tuple
-        Seven-element tuple containing node mappings, indices, and edge data.
+        Six-element tuple containing the node mapping, indices, and edge data.
     """
     if isinstance(graph, tuple):
         return _prepare_graph_data_from_gdf(graph, endpoint_type, edge_types, weight)
@@ -1596,7 +1546,6 @@ def _prepare_graph_data_from_gdf(
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
 ) -> tuple[
-    dict[object, int],
     dict[int, object],
     list[int],
     list[int],
@@ -1623,7 +1572,7 @@ def _prepare_graph_data_from_gdf(
     Returns
     -------
     tuple
-        Seven-element tuple containing node mappings, indices, and edge data.
+        Six-element tuple containing the node mapping, indices, and edge data.
     """
     nodes_dict, edges_dict = graph
     node_to_idx: dict[object, int] = {}
@@ -1668,7 +1617,6 @@ def _prepare_graph_data_from_gdf(
             data.append(w_val)
 
     return (
-        node_to_idx,
         idx_to_node,
         endpoint_indices,
         row_indices,
@@ -1684,7 +1632,6 @@ def _prepare_graph_data_from_nx(
     edge_types: list[tuple[str, str, str]] | None,
     weight: str,
 ) -> tuple[
-    dict[object, int],
     dict[int, object],
     list[int],
     list[int],
@@ -1711,7 +1658,7 @@ def _prepare_graph_data_from_nx(
     Returns
     -------
     tuple
-        Seven-element tuple containing node mappings, indices, and edge data.
+        Six-element tuple containing the node mapping, indices, and edge data.
     """
     node_to_idx: dict[object, int] = {}
     idx_to_node: dict[int, object] = {}
@@ -1761,7 +1708,6 @@ def _prepare_graph_data_from_nx(
         data.append(w)
 
     return (
-        node_to_idx,
         idx_to_node,
         endpoint_indices,
         row_indices,

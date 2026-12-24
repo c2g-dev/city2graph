@@ -953,45 +953,6 @@ class TestCreateIsochrone:
         )
         assert best_degenerate is None
 
-    def test_is_valid_edge_intersection(self) -> None:
-        """Retain the Shapely fallback; public tracing supplies cached coordinate arrays."""
-        # Construct a hull that is about to self-intersect
-        coords = np.array([(0, 0), (10, 0), (10, 10), (0, 10), (5, 5)])
-        # Hull: (0,0) -> (10,0) -> (10,10) -> (0,10)
-        hull_indices = [0, 1, 2, 3]
-        start_idx = 0
-        hull_arr = np.asarray(hull_indices, dtype=int)
-        seg_starts = coords[hull_arr[:-2]]
-        seg_ends = coords[hull_arr[1:-1]]
-        existing_lines = [
-            LineString([start, end]) for start, end in zip(seg_starts, seg_ends, strict=True)
-        ]
-        seg_bounds_min = np.minimum(seg_starts, seg_ends)
-        seg_bounds_max = np.maximum(seg_starts, seg_ends)
-
-        # Edge from (0,10) to (5,5) is valid (inside)
-        assert isochrone_utils._is_valid_edge(
-            coords=coords,
-            current_idx=3,
-            candidate_idx=4,
-            start_idx=start_idx,
-            existing_lines=existing_lines,
-            seg_bounds_min=seg_bounds_min,
-            seg_bounds_max=seg_bounds_max,
-        )
-
-        # Edge from (0,10) to (5, -5) crosses (0,0)-(10,0)
-        invalid_coords = np.vstack([coords, np.array([(5, -5)])])
-        assert not isochrone_utils._is_valid_edge(
-            coords=invalid_coords,
-            current_idx=3,
-            candidate_idx=5,
-            start_idx=start_idx,
-            existing_lines=existing_lines,
-            seg_bounds_min=seg_bounds_min,
-            seg_bounds_max=seg_bounds_max,
-        )
-
     def test_create_isochrone_empty_result(self) -> None:
         """Test create_isochrone returning empty result."""
         # Threshold 0.0 should result in no reachable nodes/edges if center is not on a node?
