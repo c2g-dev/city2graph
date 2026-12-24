@@ -11,12 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
-- `import city2graph` is faster: PyTorch, PyTorch Geometric, `libpysal` and `momepy` are now imported when a function that needs them is first used. The public functions, `TORCH_AVAILABLE` and the errors raised without PyTorch are unchanged. The first call to such a function includes the import time.
-- Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
 
 ### Deprecated
 
 ### Removed
+
+### Fixed
+
+### Documentation
+
+
+## 1.2.1 (2026-12-24)
+
+### Changed
+- `import city2graph` is faster: PyTorch, PyTorch Geometric, `libpysal` and `momepy` are now imported when a function that needs them is first used. The public functions, `TORCH_AVAILABLE` and the errors raised without PyTorch are unchanged. The first call to such a function includes the import time.
+- Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
 
 ### Fixed
 - `create_tessellation()` without `primary_barriers` now forwards additional keyword arguments such as `grid_size` and `clip` to `momepy.morphological_tessellation()`, as documented. They were silently ignored.
@@ -33,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation
+- Added the official City2Graph Agent Skill (`skills/city2graph/`) with one reference per module, an installation guide, and publication of the raw skill files and a ZIP bundle with the documentation site.
+- Added an HTML full-text page of the City2Graph article with figures, tables, equations and references, linked from the paper page, `llms.txt` and the paper sitemap.
 - Made the documentation site lighter and steadier: the home page opens with a WebP image of 263 KB, down from a PNG of 1.8 MB, and text no longer moves as badges and fonts load. Inter, Outfit and Fira Code are served from the site instead of Google Fonts, limited to the characters and weights in use.
 - The dark theme now uses the same text and code fonts as the light theme instead of system fonts, and equations are sized to match the text around them.
 

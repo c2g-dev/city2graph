@@ -44,6 +44,10 @@ Please include the following information in your report:
 
 | CVE | Package | Severity | Fixed In | Resolution |
 | --- | ------- | -------- | -------- | ---------- |
+| [CVE-2026-111182](https://nvd.nist.gov/vuln/detail/CVE-2026-111182) | orjson | High | v1.2.1 | Minimum `overturemaps>=2.1.2`, which no longer depends on `orjson` |
+| [CVE-2026-111186](https://nvd.nist.gov/vuln/detail/CVE-2026-111186) | orjson | High | v1.2.1 | Minimum `overturemaps>=2.1.2`, which no longer depends on `orjson` |
+| [CVE-2026-111189](https://nvd.nist.gov/vuln/detail/CVE-2026-111189) | orjson | Medium | v1.2.1 | Minimum `overturemaps>=2.1.2`, which no longer depends on `orjson` |
+| [CVE-2026-120506](https://nvd.nist.gov/vuln/detail/CVE-2026-120506) | orjson | Critical | v1.2.1 | Minimum `overturemaps>=2.1.2`, which no longer depends on `orjson` |
 | [CVE-2025-3730](https://nvd.nist.gov/vuln/detail/CVE-2025-3730) | PyTorch | Critical | v0.2.4 | Minimum `torch>=2.8.0` enforced across all install variants |
 | [CVE-2025-2953](https://nvd.nist.gov/vuln/detail/CVE-2025-2953) | PyTorch | Critical | v0.2.4 | Minimum `torch>=2.8.0` enforced; deprecated CUDA variants (`cu118`, `cu124`) removed |
 

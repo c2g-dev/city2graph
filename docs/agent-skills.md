@@ -31,7 +31,7 @@ faq:
 
 # City2Graph Agent Skill
 
-Give your AI coding agent verified, up-to-date knowledge of **City2Graph** (`city2graph` v1.2.0). The official Agent Skill follows the open [Agent Skills specification](https://agentskills.io/specification) so assistants write accurate pure-Python workflows for custom GIS datasets, Overture Maps, OpenStreetMap synthetic GTFS, accessibility analysis, spatial networks, urban morphology, and optional PyTorch Geometric pipelines.
+Give your AI coding agent verified, up-to-date knowledge of **City2Graph** (`city2graph` v1.2.1). The official Agent Skill follows the open [Agent Skills specification](https://agentskills.io/specification) so assistants write accurate pure-Python workflows for custom GIS datasets, Overture Maps, OpenStreetMap synthetic GTFS, accessibility analysis, spatial networks, urban morphology, and optional PyTorch Geometric pipelines.
 
 <div class="paper-actions" markdown="1">
   <a class="md-button md-button--primary" href="skills/city2graph.zip" download>Download Skill (.zip)</a>
