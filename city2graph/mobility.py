@@ -37,6 +37,7 @@ from shapely import is_missing
 from shapely import linestrings
 
 from .base import GeoDataProcessor
+from .base import resolve_as_nx
 from .base import row_batches
 
 # Use city2graph converters for compatibility across the stack
@@ -148,15 +149,7 @@ def od_matrix_to_graph(  # noqa: PLR0913 (public API requires many parameters)
         *   When ``as_nx=True``: Returns a NetworkX graph. A ``networkx.DiGraph``
             is returned if ``directed=True``, otherwise a ``networkx.Graph``.
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     # --- Validation (Task 2) ------------------------------------------------
     _validate_od_inputs(

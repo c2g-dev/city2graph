@@ -1128,6 +1128,98 @@ class GeoDataProcessor:
         return pd.MultiIndex.from_arrays([src_ids, dst_ids], names=list(names))
 
 
+def resolve_as_nx(as_nx: bool | None) -> bool:
+    """
+    Warn about the deprecated ``as_nx`` argument and return its value.
+
+    Public functions call this directly, so the warning points at their caller.
+
+    Parameters
+    ----------
+    as_nx : bool or None
+        Value passed by the caller. ``None`` means that it was omitted.
+
+    Returns
+    -------
+    bool
+        Whether NetworkX output was requested.
+    """
+    if as_nx is not None:
+        warnings.warn(
+            "`as_nx` is deprecated and will be removed in a future release. "
+            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
+            "obtain a NetworkX graph.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+    return bool(as_nx)
+
+
+def validate_duplicate_edges(
+    duplicate_edges: bool,
+    as_nx: bool,
+    target_gdf: gpd.GeoDataFrame | None = None,
+) -> None:
+    """
+    Validate ``duplicate_edges`` against incompatible output options.
+
+    Reciprocal (u, v) / (v, u) rows can only be represented in GeoDataFrame
+    output of undirected graphs, so conflicting combinations are rejected
+    before any computation happens.
+
+    Parameters
+    ----------
+    duplicate_edges : bool
+        Whether the caller requested reciprocal edge rows.
+    as_nx : bool
+        Whether the caller requested NetworkX output.
+    target_gdf : geopandas.GeoDataFrame, optional
+        Target GeoDataFrame triggering the directed graph variant, if any.
+
+    Raises
+    ------
+    ValueError
+        If ``duplicate_edges`` is combined with ``as_nx=True`` or with a
+        directed graph variant.
+    """
+    if not duplicate_edges:
+        return
+    if as_nx:
+        msg = (
+            "duplicate_edges=True is not supported with as_nx=True: an "
+            "undirected nx.Graph cannot hold reciprocal (u, v) and (v, u) "
+            "edges. Use as_nx=False to get a symmetrized edge GeoDataFrame."
+        )
+        raise ValueError(msg)
+    if target_gdf is not None:
+        msg = (
+            "duplicate_edges=True is not supported with target_gdf: the "
+            "resulting graph is directed, so its edges are not symmetrized."
+        )
+        raise ValueError(msg)
+
+
+def validate_contiguity(contiguity: str) -> None:
+    """
+    Reject contiguity types other than queen and rook.
+
+    The check is case-sensitive and runs before any computation.
+
+    Parameters
+    ----------
+    contiguity : str
+        Contiguity type passed by the caller.
+
+    Raises
+    ------
+    ValueError
+        If ``contiguity`` is neither ``"queen"`` nor ``"rook"``.
+    """
+    if contiguity not in {"queen", "rook"}:
+        msg = "Invalid contiguity type: contiguity must be either 'queen' or 'rook'"
+        raise ValueError(msg)
+
+
 def row_batches(rows: int, columns: int) -> Iterator[slice]:
     """
     Generate bounded slices in original row order.

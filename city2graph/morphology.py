@@ -34,7 +34,6 @@ from __future__ import annotations
 import logging
 import math
 import typing
-import warnings
 from functools import partial
 
 # Third-party imports
@@ -52,6 +51,9 @@ from shapely.geometry import Point
 from .base import GeoDataProcessor
 from .base import build_reachable_subgraph
 from .base import compute_center_node_distances
+from .base import resolve_as_nx
+from .base import validate_contiguity
+from .base import validate_duplicate_edges
 from .proximity import contiguity_graph
 from .utils import create_tessellation
 from .utils import dual_graph
@@ -87,34 +89,6 @@ _GEOGRAPHIC_CRS_MSG = (
     "'.centroid' results are unreliable. Re-project to a projected CRS "
     "with 'GeoSeries.to_crs()' before building the morphological graph."
 )
-
-
-def _validate_duplicate_edges(duplicate_edges: bool, as_nx: bool) -> None:
-    """
-    Reject ``duplicate_edges`` combined with NetworkX output.
-
-    Reciprocal (u, v) / (v, u) rows can only be represented in GeoDataFrame
-    output, so the conflicting combination is rejected before any computation.
-
-    Parameters
-    ----------
-    duplicate_edges : bool
-        Whether the caller requested reciprocal edge rows.
-    as_nx : bool
-        Whether the caller requested NetworkX output.
-
-    Raises
-    ------
-    ValueError
-        If ``duplicate_edges`` is combined with ``as_nx=True``.
-    """
-    if duplicate_edges and as_nx:
-        msg = (
-            "duplicate_edges=True is not supported with as_nx=True: an "
-            "undirected nx.Graph cannot hold reciprocal (u, v) and (v, u) "
-            "edges. Use as_nx=False to get a symmetrized edge GeoDataFrame."
-        )
-        raise ValueError(msg)
 
 
 def _symmetrize_edge_columns(
@@ -331,15 +305,7 @@ def morphological_graph(  # noqa: PLR0913, PLR0917
     >>> place_nodes = nodes['place']
     >>> movement_nodes = nodes['movement']
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     context = _prepare_morphology(
         buildings_gdf,
@@ -632,12 +598,10 @@ def _prepare_morphology(  # noqa: PLR0913
     ValueError
         If any option is invalid (see :func:`morphological_graph`).
     """
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
     _validate_input_gdfs(buildings_gdf, segments_gdf)
 
-    if contiguity not in {"queen", "rook"}:
-        msg = "contiguity must be 'queen' or 'rook'"
-        raise ValueError(msg)
+    validate_contiguity(contiguity)
     if clipping_buffer < 0:
         msg = "clipping_buffer cannot be negative."
         raise ValueError(msg)
@@ -666,13 +630,9 @@ def _prepare_morphology(  # noqa: PLR0913
         and primary_barrier_col in segments_gdf.columns
         and primary_barrier_col != segments_gdf.geometry.name
     ):
-        barrier_geometry = gpd.GeoSeries(segments_gdf[primary_barrier_col])
-        barrier_crs = barrier_geometry.crs or segments_gdf.crs
-        if barrier_crs is not None and buildings_gdf.crs is not None:
-            if barrier_geometry.crs is None:
-                barrier_geometry = barrier_geometry.set_crs(barrier_crs)
-            if barrier_geometry.crs != buildings_gdf.crs:
-                barrier_geometry = barrier_geometry.to_crs(buildings_gdf.crs)
+        barrier_geometry = _barrier_geometry_in_crs(
+            segments_gdf[primary_barrier_col], segments_gdf.crs, buildings_gdf.crs
+        )
 
     # Ensure CRS consistency between buildings and segments
     segments_gdf = GeoDataProcessor.harmonize_crs(segments_gdf, buildings_gdf.crs, stacklevel=3)
@@ -1068,15 +1028,7 @@ def place_to_place_graph(
     >>> # With grouping by enclosures
     >>> nodes, edges = place_to_place_graph(tessellation_gdf, group_col='enclosure_id')
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     # Input validation
     _validate_place_to_place_inputs(
@@ -1154,7 +1106,7 @@ def _validate_place_to_place_inputs(
     None
         This function validates input and raises on failure.
     """
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
     _validate_single_gdf_input(place_gdf, "place_gdf")
 
     # If not empty, require the ID column
@@ -1162,10 +1114,7 @@ def _validate_place_to_place_inputs(
         msg = f"Expected ID column '{_PLACE_ID_COL}' not found in place_gdf."
         raise ValueError(msg)
 
-    # Validate that the contiguity type is supported
-    if contiguity not in {"queen", "rook"}:
-        msg = "contiguity must be either 'queen' or 'rook'"
-        raise ValueError(msg)
+    validate_contiguity(contiguity)
 
     # Validate that the group column exists if specified
     if group_col and group_col not in place_gdf.columns:
@@ -1320,18 +1269,10 @@ def place_to_movement_graph(
     >>> # With custom tolerance
     >>> nodes, edges = place_to_movement_graph(tessellation_gdf, segments_gdf, tolerance=2.0)
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     # Input validation
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
     _validate_single_gdf_input(place_gdf, "place_gdf")
     _validate_single_gdf_input(movement_gdf, "movement_gdf")
 
@@ -1423,12 +1364,9 @@ def _place_to_movement_edges(
 
     query_geometry = movement_gdf.geometry
     if primary_barrier_col and primary_barrier_col in movement_gdf.columns:
-        query_geometry = gpd.GeoSeries(movement_gdf[primary_barrier_col])
-        barrier_crs = query_geometry.crs or movement_crs
-        if barrier_crs is not None and place_gdf.crs is not None and barrier_crs != place_gdf.crs:
-            if query_geometry.crs is None:
-                query_geometry = query_geometry.set_crs(barrier_crs)
-            query_geometry = query_geometry.to_crs(place_gdf.crs)
+        query_geometry = _barrier_geometry_in_crs(
+            movement_gdf[primary_barrier_col], movement_crs, place_gdf.crs
+        )
 
     # Use spatial index query with 'dwithin' predicate for efficient proximity search
     # This avoids creating expensive buffer geometries
@@ -1629,18 +1567,10 @@ def movement_to_movement_graph(
     >>> # Convert to NetworkX format
     >>> graph = movement_to_movement_graph(segments_gdf, as_nx=True)
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     # Input validation
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
     _validate_single_gdf_input(movement_gdf, "movement_gdf")
 
     # Handle empty or insufficient data: return empty edges GeoDataFrame
@@ -1843,15 +1773,7 @@ def segments_to_graph(
     ...     directed_segments, directed=True, oneway_col="oneway"
     ... )
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     if oneway_col is not None:
         if not directed:
@@ -2827,6 +2749,41 @@ def _build_morphological_layers(
 # ============================================================================
 
 
+def _barrier_geometry_in_crs(
+    barriers: pd.Series,
+    source_crs: object,
+    target_crs: object,
+) -> gpd.GeoSeries:
+    """
+    Return a barrier geometry column in the requested CRS.
+
+    ``GeoDataFrame.to_crs()`` reprojects only the active geometry, so a barrier
+    column keeps the CRS it was created with. The column may also have object
+    dtype without any CRS, for example after a parquet round trip.
+
+    Parameters
+    ----------
+    barriers : pandas.Series
+        Column of barrier geometries.
+    source_crs : object
+        CRS of the column when it does not carry its own.
+    target_crs : object
+        CRS to return the geometries in.
+
+    Returns
+    -------
+    geopandas.GeoSeries
+        The geometries in ``target_crs``, or unchanged when either CRS is unknown.
+    """
+    geometry = gpd.GeoSeries(barriers)
+    crs = geometry.crs or source_crs
+    if crs is None or target_crs is None:
+        return geometry
+    if geometry.crs is None:
+        geometry = geometry.set_crs(crs)
+    return geometry if geometry.crs == target_crs else geometry.to_crs(target_crs)
+
+
 def _prepare_barriers(
     segments: gpd.GeoDataFrame,
     geom_col: str | None,
@@ -2855,20 +2812,9 @@ def _prepare_barriers(
         A GeoDataFrame containing the prepared barrier geometries.
     """
     if geom_col and geom_col in segments.columns and geom_col != "geometry":
-        # The alternative column may be object-dtype (e.g. after assigning
-        # None values or a parquet round trip), so coerce it to a GeoSeries.
-        barrier_series = gpd.GeoSeries(segments[geom_col], index=segments.index)
-        if segments.crs is not None:
-            if barrier_series.crs is None:
-                barrier_series = barrier_series.set_crs(segments.crs)
-            elif barrier_series.crs != segments.crs:
-                # to_crs() on a GeoDataFrame only reprojects the active
-                # geometry column, so a barrier column created before the
-                # reprojection keeps its original CRS.
-                barrier_series = barrier_series.to_crs(segments.crs)
         barriers = gpd.GeoDataFrame(
             segments.drop(columns=["geometry"]),
-            geometry=barrier_series,
+            geometry=_barrier_geometry_in_crs(segments[geom_col], segments.crs, segments.crs),
             crs=segments.crs,
         )
     else:
