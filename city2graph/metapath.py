@@ -204,7 +204,8 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
     edges : dict[tuple[str, str, str], geopandas.GeoDataFrame], optional
         Dictionary of edge GeoDataFrames.
     weight : str
-        The edge attribute to use as weight (e.g., 'travel_time').
+        The edge attribute to use as weight (e.g., 'travel_time'). Values must not be
+        negative. Edges with a missing (NaN) weight are not traversed.
     threshold : float
         The maximum cost threshold for connection.
     new_relation_name : str, optional
@@ -227,9 +228,18 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
     nx.Graph or nx.MultiGraph or tuple
         The graph with added metapaths. Format depends on `as_nx` parameter.
         The input graph is not modified.
+
+    Raises
+    ------
+    ValueError
+        If a required argument is missing, if ``weight`` is ``"edge_type"``, or if a
+        weight of the traversed edges is negative.
     """
     if weight is None:
         msg = "weight must be provided"
+        raise ValueError(msg)
+    if weight == "edge_type":
+        msg = "weight cannot be 'edge_type', which stores the relation of each edge"
         raise ValueError(msg)
     if threshold is None:
         msg = "threshold must be provided"
@@ -266,21 +276,22 @@ def add_metapaths_by_weight(  # noqa: PLR0913, PLR0917
         directed or (isinstance(graph, nx.Graph) and graph.is_directed()),
         threshold,
     )
-    new_edges_data = _extract_metapath_edges(
-        dist_rows, search_graph, min_threshold, threshold, directed, target_edge_type, weight
-    )
+    new_edges = _extract_metapath_edges(dist_rows, search_graph, min_threshold, threshold, directed)
 
     result = _return_original_graph(graph, as_nx, directed, multigraph)
     if not isinstance(result, tuple):
-        # The input graph is never modified.
-        nx_graph = graph.copy() if isinstance(graph, nx.Graph) else result
-        return _add_edges_to_nx_graph(nx_graph, new_edges_data, target_edge_type, weight)
+        if isinstance(graph, nx.Graph):
+            # The input graph is never modified.
+            result = graph.copy()
+        else:
+            new_edges = _renumber_metapath_edges(new_edges, result, endpoint_type)
+        return _add_edges_to_nx_graph(result, new_edges, target_edge_type, weight)
 
     nodes_dict, edges_dict = result
-    if not new_edges_data:
+    if not new_edges:
         return nodes_dict, edges_dict
 
-    new_gdf = _create_edge_gdf_from_data(new_edges_data, nodes_dict[endpoint_type], weight)
+    new_gdf = _create_edge_gdf(new_edges, nodes_dict[endpoint_type], target_edge_type, weight)
     return nodes_dict, {**edges_dict, target_edge_type: new_gdf}
 
 
@@ -1428,6 +1439,19 @@ class _SearchGraph(NamedTuple):
     node_ids: list[tuple[object, object]]
 
 
+class _MetapathEdge(NamedTuple):
+    """
+    Edge found by the shortest-path search.
+
+    The graph nodes equal the original ids for GeoDataFrame input, and are the
+    internal node ids for NetworkX input.
+    """
+
+    nodes: tuple[object, object]
+    original_ids: tuple[object, object]
+    cost: float
+
+
 def _build_search_graph(
     graph: (
         tuple[dict[str, gpd.GeoDataFrame], dict[tuple[str, str, str], gpd.GeoDataFrame]]
@@ -1459,6 +1483,11 @@ def _build_search_graph(
     _SearchGraph or None
         Adjacency matrix with the endpoint positions and node ids, or None if the
         graph has no edges to traverse.
+
+    Raises
+    ------
+    ValueError
+        If a weight is negative, for which Dijkstra's algorithm is not defined.
     """
     # Each node is given as its key, its type and its pair of node ids.
     nodes: Iterable[tuple[object, object, tuple[object, object]]]
@@ -1493,7 +1522,11 @@ def _build_search_graph(
     )
     if costs.empty:
         return None
+    if (costs["cost"] < 0).any():
+        msg = f"Edge weights in '{weight}' must be non-negative"
+        raise ValueError(msg)
 
+    # Missing costs are ignored where a parallel edge has a known cost.
     costs = costs.groupby(["source", "target"], as_index=False, sort=False)[["cost"]].min()
     adjacency = sparse.csr_matrix(
         (costs["cost"].to_numpy(), (costs["source"].to_numpy(), costs["target"].to_numpy())),
@@ -1545,7 +1578,7 @@ def _weighted_edges_from_nx(
     """
     Yield the weighted edges of a NetworkX graph.
 
-    Parallel edges are reduced here, where a leading NaN cost is kept.
+    Nodes are identified by their id in the graph.
 
     Parameters
     ----------
@@ -1561,17 +1594,11 @@ def _weighted_edges_from_nx(
     tuple[object, object, Any]
         Source node, target node and weight.
     """
-    lowest: dict[tuple[object, object], float] = {}
     for u, v, attrs in graph.edges(data=True):
         if edge_types and attrs.get("edge_type") not in edge_types:
             continue
 
-        cost = float(attrs.get(weight))
-        if (u, v) not in lowest or cost < lowest[u, v]:
-            lowest[u, v] = cost
-
-    for (u, v), cost in lowest.items():
-        yield u, v, cost
+        yield u, v, attrs.get(weight)
 
 
 def _weighted_distance_rows(
@@ -1614,9 +1641,7 @@ def _extract_metapath_edges(
     min_threshold: float,
     threshold: float,
     directed: bool,
-    target_edge_type: tuple[str, str, str],
-    weight: str,
-) -> list[dict[str, Any]]:
+) -> list[_MetapathEdge]:
     """
     Extract metapath edges from Dijkstra distance rows.
 
@@ -1634,17 +1659,13 @@ def _extract_metapath_edges(
         Maximum distance threshold.
     directed : bool
         Whether graph is directed.
-    target_edge_type : tuple[str, str, str]
-        Edge type for new metapath edges.
-    weight : str
-        Edge weight attribute name.
 
     Returns
     -------
-    list[dict[str, Any]]
-        List of edge data dictionaries.
+    list[_MetapathEdge]
+        Edges between endpoints within the cost band.
     """
-    new_edges_data = []
+    new_edges = []
     endpoints = np.array(search_graph.endpoints)
     endpoint_ids = [search_graph.node_ids[position] for position in search_graph.endpoints]
     seen_pairs: set[tuple[object, object]] = set()
@@ -1670,36 +1691,67 @@ def _extract_metapath_edges(
                     continue
                 seen_pairs.add((start_orig, end_orig))
 
-            new_edges_data.append(
-                {
-                    "u": start_node,
-                    "v": end_node,
-                    weight: float(dists_to_endpoints[j]),
-                    "edge_type": target_edge_type,
-                    "_original_edge_index": (start_orig, end_orig),
-                }
+            new_edges.append(
+                _MetapathEdge(
+                    (start_node, end_node), (start_orig, end_orig), float(dists_to_endpoints[j])
+                )
             )
-    return new_edges_data
+    return new_edges
+
+
+def _renumber_metapath_edges(
+    new_edges: list[_MetapathEdge], nx_graph: nx.Graph | nx.MultiGraph, endpoint_type: str
+) -> list[_MetapathEdge]:
+    """
+    Replace original node ids by the node ids of a converted NetworkX graph.
+
+    The conversion numbers the nodes of all types consecutively. It leaves out
+    nodes without a geometry, and edges to such nodes are left out here.
+
+    Parameters
+    ----------
+    new_edges : list[_MetapathEdge]
+        Edges found on GeoDataFrame input.
+    nx_graph : networkx.Graph or networkx.MultiGraph
+        Graph converted from the same input.
+    endpoint_type : str
+        Node type of both ends of the edges.
+
+    Returns
+    -------
+    list[_MetapathEdge]
+        Edges between nodes of ``nx_graph``.
+    """
+    lookup = {
+        attrs["_original_index"]: node
+        for node, attrs in nx_graph.nodes(data=True)
+        if attrs["node_type"] == endpoint_type
+    }
+    return [
+        edge._replace(nodes=(lookup[edge.nodes[0]], lookup[edge.nodes[1]]))
+        for edge in new_edges
+        if edge.nodes[0] in lookup and edge.nodes[1] in lookup
+    ]
 
 
 def _add_edges_to_nx_graph(
     nx_graph: nx.Graph | nx.MultiGraph,
-    new_edges_data: list[dict[str, Any]],
+    new_edges: list[_MetapathEdge],
     target_edge_type: tuple[str, str, str],
     weight: str,
 ) -> nx.Graph | nx.MultiGraph:
     """
     Add metapath edges to a NetworkX graph.
 
-    This function adds edges from the provided edge data list to an existing
-    NetworkX graph and updates the graph's edge type registry.
+    This function adds the new edges to an existing NetworkX graph and updates
+    the graph's edge type registry.
 
     Parameters
     ----------
     nx_graph : networkx.Graph or networkx.MultiGraph
         NetworkX graph to add edges to.
-    new_edges_data : list[dict[str, Any]]
-        List of edge data dictionaries.
+    new_edges : list[_MetapathEdge]
+        Edges to add.
     target_edge_type : tuple[str, str, str]
         Edge type for new metapath edges.
     weight : str
@@ -1710,19 +1762,17 @@ def _add_edges_to_nx_graph(
     networkx.Graph or networkx.MultiGraph
         Graph with edges added.
     """
-    edges_to_add = [
+    nx_graph.add_edges_from(
         (
-            e["u"],
-            e["v"],
+            *edge.nodes,
             {
-                weight: e[weight],
-                "edge_type": e["edge_type"],
-                "_original_edge_index": e["_original_edge_index"],
+                weight: edge.cost,
+                "edge_type": target_edge_type,
+                "_original_edge_index": edge.original_ids,
             },
         )
-        for e in new_edges_data
-    ]
-    nx_graph.add_edges_from(edges_to_add)
+        for edge in new_edges
+    )
 
     # Rebind the list: a copied graph still shares it with the original.
     edge_types = nx_graph.graph.get("edge_types")
@@ -1732,23 +1782,26 @@ def _add_edges_to_nx_graph(
     return nx_graph
 
 
-def _create_edge_gdf_from_data(
-    new_edges_data: list[dict[str, Any]],
+def _create_edge_gdf(
+    new_edges: list[_MetapathEdge],
     endpoint_gdf: gpd.GeoDataFrame,
+    target_edge_type: tuple[str, str, str],
     weight: str,
 ) -> gpd.GeoDataFrame:
     """
     Create GeoDataFrame for metapath edges.
 
-    This function constructs a GeoDataFrame from edge data dictionaries,
-    creating LineString geometries between endpoint nodes.
+    This function constructs a GeoDataFrame from the new edges, creating
+    LineString geometries between endpoint nodes.
 
     Parameters
     ----------
-    new_edges_data : list[dict[str, Any]]
-        List of edge data dictionaries.
+    new_edges : list[_MetapathEdge]
+        Edges to convert.
     endpoint_gdf : geopandas.GeoDataFrame
         GeoDataFrame of endpoint nodes for geometry creation.
+    target_edge_type : tuple[str, str, str]
+        Edge type for new metapath edges.
     weight : str
         Edge weight attribute name.
 
@@ -1757,27 +1810,20 @@ def _create_edge_gdf_from_data(
     geopandas.GeoDataFrame
         GeoDataFrame containing the new edges.
     """
-    edges_df = pd.DataFrame(new_edges_data)
-
     # NetworkX graphs use internal node ids, whereas the GeoDataFrames are indexed by
     # the original ids.
-    edges_df["u"] = [edge["_original_edge_index"][0] for edge in new_edges_data]
-    edges_df["v"] = [edge["_original_edge_index"][1] for edge in new_edges_data]
+    ids = pd.DataFrame([edge.original_ids for edge in new_edges], columns=["u", "v"])
+    u_geoms = endpoint_gdf.loc[ids["u"]].geometry.to_numpy()
+    v_geoms = endpoint_gdf.loc[ids["v"]].geometry.to_numpy()
 
-    u_geoms = endpoint_gdf.loc[edges_df["u"]].geometry.to_numpy()
-    v_geoms = endpoint_gdf.loc[edges_df["v"]].geometry.to_numpy()
-
-    geometries = [
-        LineString([u.centroid, v.centroid]) for u, v in zip(u_geoms, v_geoms, strict=False)
-    ]
-
-    new_gdf = gpd.GeoDataFrame(
-        edges_df[[weight, "edge_type"]],
-        geometry=geometries,
+    return gpd.GeoDataFrame(
+        {
+            weight: [edge.cost for edge in new_edges],
+            "edge_type": [target_edge_type] * len(new_edges),
+        },
+        geometry=[
+            LineString([u.centroid, v.centroid]) for u, v in zip(u_geoms, v_geoms, strict=False)
+        ],
         crs=endpoint_gdf.crs,
+        index=pd.MultiIndex.from_frame(ids),
     )
-
-    new_gdf.index = pd.MultiIndex.from_frame(edges_df[["u", "v"]])
-    new_gdf.index.names = ["u", "v"]
-
-    return new_gdf
