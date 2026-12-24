@@ -6,7 +6,7 @@ compatibility: Requires Python 3.12-3.14 and city2graph (pip install city2graph)
 metadata:
   version: "1.0"
   last-reviewed: "2026-12-04"
-  upstream-version: "1.2.0"
+  upstream-version: "1.2.1"
   skill-author: Yuta Sato
   homepage: https://city2graph.net
   repository: https://github.com/c2g-dev/city2graph
@@ -36,7 +36,7 @@ pip install matplotlib              # static maps
 pip install "city2graph[cpu]"       # optional: PyTorch Geometric conversion
 ```
 
-This skill was tested with City2Graph 1.2.0. Check with `python -c "import city2graph; print(city2graph.__version__)"`, and use `help(c2g.<function>)` if another version behaves differently.
+This skill was tested with City2Graph 1.2.1. Check with `python -c "import city2graph; print(city2graph.__version__)"`, and use `help(c2g.<function>)` if another version behaves differently.
 
 ## Find the right function
 

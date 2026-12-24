@@ -11,16 +11,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 ### Changed
-- Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
 
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+### Documentation
+
+
+## 1.2.1 (2026-12-24)
+
+### Changed
+- Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
+
+### Fixed
 - Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
 
 ### Documentation
+- Added the official City2Graph Agent Skill (`skills/city2graph/`) with one reference per module, an installation guide, and publication of the raw skill files and a ZIP bundle with the documentation site.
+- Added an HTML full-text page of the City2Graph article with figures, tables, equations and references, linked from the paper page, `llms.txt` and the paper sitemap.
 
 
 ## 1.2.0 (2026-11-29)
