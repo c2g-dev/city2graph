@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Made edges reproducible between runs for string ids. `euclidean_minimum_spanning_tree()` could select different edges when candidates had equal weights, and `delaunay_graph()`, `gabriel_graph()`, `relative_neighborhood_graph()`, `contiguity_graph()` and the `("place", "touched_to", "place")` edges of `morphological_graph()` came back in a different row order. Edges now follow the input order, so the row order, and the tree chosen among ties, can differ once from earlier versions.
 - Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
 
 ### Documentation
