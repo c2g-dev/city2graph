@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
 - Fixed `add_metapaths_by_weight()` for NetworkX input with GeoDataFrame output: new edges were labelled with internal node ids, which gave wrong node pairs and geometries for integer ids and a `KeyError` for other ids. The function also no longer modifies the graph or edge dictionary passed to it, and respects `as_nx` when no edges can be added.
 
 ### Documentation
