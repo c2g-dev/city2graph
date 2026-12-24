@@ -22,7 +22,6 @@ import warnings
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
-from typing import TypeVar
 from typing import cast
 
 if TYPE_CHECKING:
@@ -86,10 +85,6 @@ GRAPH_NO_NODES_MSG = "Graph has no nodes"
 
 # Lazily populated torch.dtype -> numpy.dtype mapping (torch is an optional import).
 _TORCH_TO_NUMPY_DTYPE: dict[Any, np.dtype[Any]] | None = None
-
-# Key type for stored feature-column metadata: node types are strings,
-# edge types are (source, relation, target) tuples.
-_ColumnKeyT = TypeVar("_ColumnKeyT", str, tuple[str, str, str])
 
 
 def _torch_dtype_to_numpy(dtype: torch.dtype) -> np.dtype[Any]:
@@ -445,44 +440,35 @@ class PyGConverter(BaseGraphConverter):
             edge_types=selected_edges,
         )
 
-    def _validate_homogeneous_columns(
-        self,
-    ) -> tuple[list[str] | None, list[str] | None, list[str] | None]:
+    def _validate_column_specs(self, expected: type, graph_kind: str) -> tuple[Any, Any, Any]:
         """
-        Validate and extract column specifications for homogeneous graphs.
+        Check the container type of the column specifications.
 
-        This method ensures that column specifications provided to the converter
-        are appropriate for homogeneous graph conversion.
+        Homogeneous graphs take a list of names for each specification, and
+        heterogeneous graphs a dictionary of such lists keyed by type.
+
+        Parameters
+        ----------
+        expected : type
+            Required container type, either ``list`` or ``dict``.
+        graph_kind : str
+            Kind of graph named in the error message.
 
         Returns
         -------
         tuple
-            Validated (node_feature_cols, node_label_cols, edge_feature_cols).
+            Validated ``(node_feature_cols, node_label_cols, edge_feature_cols)``.
 
         Raises
         ------
         TypeError
-            If column specifications are not lists for homogeneous graphs.
+            If a specification is neither None nor of the expected type.
         """
-        if isinstance(self.node_feature_cols, list) or self.node_feature_cols is None:
-            node_feature_cols_homo = self.node_feature_cols
-        else:
-            msg = "node_feature_cols must be a list for homogeneous graphs"
-            raise TypeError(msg)
-
-        if isinstance(self.node_label_cols, list) or self.node_label_cols is None:
-            node_label_cols_homo = self.node_label_cols
-        else:
-            msg = "node_label_cols must be a list for homogeneous graphs"
-            raise TypeError(msg)
-
-        if isinstance(self.edge_feature_cols, list) or self.edge_feature_cols is None:
-            edge_feature_cols_homo = self.edge_feature_cols
-        else:
-            msg = "edge_feature_cols must be a list for homogeneous graphs"
-            raise TypeError(msg)
-
-        return node_feature_cols_homo, node_label_cols_homo, edge_feature_cols_homo
+        for name in ("node_feature_cols", "node_label_cols", "edge_feature_cols"):
+            if not isinstance(getattr(self, name), (expected, type(None))):
+                msg = f"{name} must be a {expected.__name__} for {graph_kind} graphs"
+                raise TypeError(msg)
+        return self.node_feature_cols, self.node_label_cols, self.edge_feature_cols
 
     def _build_node_tensors(
         self,
@@ -644,7 +630,7 @@ class PyGConverter(BaseGraphConverter):
 
         # Validate column types
         node_feature_cols_homo, node_label_cols_homo, edge_feature_cols_homo = (
-            self._validate_homogeneous_columns()
+            self._validate_column_specs(list, "homogeneous")
         )
 
         device = _get_device(self.device)
@@ -733,20 +719,14 @@ class PyGConverter(BaseGraphConverter):
         metadata.edge_feature_cols = self._numeric_feature_columns(edges, edge_feature_cols)
 
         # Store index names and values for preservation
-        metadata.node_index_names = nodes.index.names if hasattr(nodes.index, "names") else None
-        if edges is not None and hasattr(edges.index, "names"):
-            edge_index_names, edge_idx_vals, edge_keys, is_multigraph = self._edge_index_metadata(
-                edges, symmetrize=self.directed is False
-            )
-            metadata.edge_index_names = edge_index_names
-            metadata.edge_index_values = edge_idx_vals
-            metadata.edge_index_keys = edge_keys
-            metadata.is_multigraph = is_multigraph
-        else:
-            metadata.edge_index_names = None
-            metadata.edge_index_values = None
-            metadata.edge_index_keys = None
-            metadata.is_multigraph = False
+        metadata.node_index_names = nodes.index.names
+        if edges is not None:
+            (
+                metadata.edge_index_names,
+                metadata.edge_index_values,
+                metadata.edge_index_keys,
+                metadata.is_multigraph,
+            ) = self._edge_index_metadata(edges, symmetrize=self.directed is False)
 
         # Set CRS
         if hasattr(nodes, "crs") and nodes.crs:
@@ -790,24 +770,10 @@ class PyGConverter(BaseGraphConverter):
             msg = "Nodes dictionary is required for PyG conversion"
             raise ValueError(msg)
 
-        # Type narrowing for heterogeneous graphs
-        if isinstance(self.node_feature_cols, dict) or self.node_feature_cols is None:
-            node_feature_cols_hetero = self.node_feature_cols
-        else:
-            msg = "node_feature_cols must be a dict for heterogeneous graphs"
-            raise TypeError(msg)
-
-        if isinstance(self.node_label_cols, dict) or self.node_label_cols is None:
-            node_label_cols_hetero = self.node_label_cols
-        else:
-            msg = "node_label_cols must be a dict for heterogeneous graphs"
-            raise TypeError(msg)
-
-        if isinstance(self.edge_feature_cols, dict) or self.edge_feature_cols is None:
-            edge_feature_cols_hetero = self.edge_feature_cols
-        else:
-            msg = "edge_feature_cols must be a dict for heterogeneous graphs"
-            raise TypeError(msg)
+        # Validate column types
+        node_feature_cols_hetero, node_label_cols_hetero, edge_feature_cols_hetero = (
+            self._validate_column_specs(dict, "heterogeneous")
+        )
 
         self.processor.ensure_crs_consistency(*nodes.values(), *(edges or {}).values())
         data = HeteroData()
@@ -1049,10 +1015,9 @@ class PyGConverter(BaseGraphConverter):
         }
 
         # Store index names for reconstruction
-        metadata.node_index_names = {}
-        for node_type, node_gdf in nodes_dict.items():
-            if hasattr(node_gdf.index, "names"):
-                metadata.node_index_names[node_type] = node_gdf.index.names
+        metadata.node_index_names = {
+            node_type: node_gdf.index.names for node_type, node_gdf in nodes_dict.items()
+        }
 
         # Store edge index names and values for reconstruction
         metadata.edge_index_names = {}
@@ -1060,7 +1025,7 @@ class PyGConverter(BaseGraphConverter):
         metadata.edge_index_keys = {}
         multigraph_by_et: dict[tuple[str, str, str], bool] = {}
         for edge_type, edge_gdf in edges_dict.items():
-            if edge_gdf is not None and hasattr(edge_gdf.index, "names"):
+            if edge_gdf is not None:
                 edge_index_names, edge_idx_vals, edge_keys, is_multigraph = (
                     self._edge_index_metadata(
                         edge_gdf,
@@ -1192,7 +1157,7 @@ class PyGConverter(BaseGraphConverter):
         *,
         symmetrize: bool,
     ) -> tuple[
-        list[str | None] | None,
+        list[str | None],
         list[np.ndarray[tuple[int, ...], np.dtype[Any]]],
         np.ndarray[tuple[int, ...], np.dtype[Any]] | None,
         bool,
@@ -1216,7 +1181,7 @@ class PyGConverter(BaseGraphConverter):
         tuple
             ``(index_names, index_values, key_values, is_multigraph)``.
         """
-        index_names = list(edges.index.names) if hasattr(edges.index, "names") else None
+        index_names = list(edges.index.names)
         edge_idx_vals = [
             edges.index.get_level_values(i).to_numpy() for i in range(edges.index.nlevels)
         ]
@@ -1224,8 +1189,7 @@ class PyGConverter(BaseGraphConverter):
         is_multigraph = edges.index.nlevels >= 3
         if self.multigraph and len(edge_idx_vals) == 2:
             edge_idx_vals.append(np.arange(len(edges)))
-            if index_names is not None:
-                index_names.append("key")
+            index_names.append("key")
             is_multigraph = True
 
         if symmetrize:
@@ -1726,7 +1690,7 @@ class PyGConverter(BaseGraphConverter):
         )
 
         # Create geometry: use stored geometries if available, otherwise create from positions
-        geometry = self._get_stored_geometries(metadata, is_hetero, node_type, is_node=True)
+        geometry = self._get_stored_geometries(metadata, node_type, is_node=True)
 
         # Fall back to creating geometry from positions if not stored
         if geometry is None:
@@ -1807,18 +1771,16 @@ class PyGConverter(BaseGraphConverter):
         )
 
         # Create geometry: use stored geometries if available, otherwise create from positions
-        geometry = self._get_stored_geometries(metadata, is_hetero, edge_type, is_node=False)
+        geometry = self._get_stored_geometries(metadata, edge_type, is_node=False)
 
         # Fall back to creating geometry from positions if not stored
         if geometry is None:
             geometry = self._create_edge_geometries(obj_data, edge_type, is_hetero, data)
 
         # Reconstruct edge index
-        stored_values: list[np.ndarray[tuple[int, ...], np.dtype[Any]]] | None = None
-        if is_hetero and edge_type and isinstance(metadata.edge_index_values, dict):
-            stored_values = metadata.edge_index_values.get(edge_type)
-        elif not is_hetero and isinstance(metadata.edge_index_values, list):
-            stored_values = metadata.edge_index_values
+        stored_values: list[np.ndarray[tuple[int, ...], np.dtype[Any]]] | None = self._stored_entry(
+            metadata, metadata.edge_index_values, edge_type
+        )
 
         index_values: pd.Index | pd.MultiIndex | list[str | int] | None = None
         if stored_values:
@@ -1838,7 +1800,7 @@ class PyGConverter(BaseGraphConverter):
             gdf = gpd.GeoDataFrame(gdf_data, geometry=empty_geom, index=index_values)
 
         # Set index names and CRS
-        self._set_edge_index_names(gdf, edge_type, is_hetero, metadata)
+        self._set_edge_index_names(gdf, edge_type, metadata)
         if metadata.crs:
             if gdf.empty or (gdf.geometry is not None and gdf.geometry.isna().all()):
                 gdf.crs = metadata.crs
@@ -1935,50 +1897,71 @@ class PyGConverter(BaseGraphConverter):
         return {cols[i]: features_array[:, i] for i in range(num_cols)}
 
     @staticmethod
+    def _stored_entry(
+        metadata: GraphMetadata,
+        stored: dict[Any, Any] | list[Any] | None,
+        type_key: str | tuple[str, str, str] | None,
+    ) -> Any:  # noqa: ANN401
+        """
+        Look up the metadata entry that applies to one node or edge type.
+
+        Heterogeneous graphs keep a dictionary keyed by type, and homogeneous
+        graphs keep a plain list. A container of the other kind is ignored.
+
+        Parameters
+        ----------
+        metadata : GraphMetadata
+            Graph metadata that states whether the graph is heterogeneous.
+        stored : dict or list or None
+            Metadata field to read.
+        type_key : str or tuple or None
+            Node or edge type; not used for homogeneous graphs.
+
+        Returns
+        -------
+        Any
+            Entry for the type, or None when nothing applicable is stored.
+        """
+        if metadata.is_hetero:
+            return stored.get(type_key) if type_key and isinstance(stored, dict) else None
+        return stored if isinstance(stored, list) else None
+
     def _resolve_feature_columns(
-        stored_cols: dict[_ColumnKeyT, list[str]] | list[str] | None,
-        type_key: _ColumnKeyT | None,
+        self,
+        metadata: GraphMetadata,
+        stored_cols: dict[Any, list[str]] | list[str] | None,
+        type_key: str | tuple[str, str, str] | None,
         tensor: torch.Tensor,
         prefix: str,
-        *,
-        is_hetero: bool,
     ) -> list[str]:
         """
         Resolve metadata-backed or synthesized feature column names.
 
-        Looks up the stored column names for the given type (heterogeneous) or
-        uses the stored list directly (homogeneous); when no stored names are
-        available, synthesizes ``f"{prefix}{i}"`` names from the tensor width.
+        When no names are stored for the given type, synthesizes
+        ``f"{prefix}{i}"`` names from the tensor width.
 
         Parameters
         ----------
+        metadata : GraphMetadata
+            Graph metadata that states whether the graph is heterogeneous.
         stored_cols : dict or list or None
             Column names stored in metadata, keyed by type for heterogeneous
             graphs or a plain list for homogeneous graphs.
         type_key : str or tuple or None
-            Key to look up in a heterogeneous metadata dict, or None when no
-            type-specific lookup applies.
+            Node or edge type; not used for homogeneous graphs.
         tensor : torch.Tensor
             Tensor whose width determines the number of synthesized names.
         prefix : str
             Prefix for synthesized column names.
-        is_hetero : bool
-            Whether the metadata describes a heterogeneous graph.
 
         Returns
         -------
         list[str]
             Resolved column names.
         """
-        cols_list: list[str] | None = None
-        if is_hetero and type_key is not None and isinstance(stored_cols, dict):
-            cols_list = stored_cols.get(type_key)
-        elif not is_hetero and isinstance(stored_cols, list):
-            cols_list = stored_cols
-
+        cols_list: list[str] | None = self._stored_entry(metadata, stored_cols, type_key)
         if cols_list is None:
             cols_list = [f"{prefix}{i}" for i in range(tensor.shape[1])]
-
         return cols_list
 
     def _extract_features(
@@ -2013,7 +1996,6 @@ class PyGConverter(BaseGraphConverter):
             Dictionary mapping feature names to numpy arrays.
         """
         gdf_data = {}
-        is_hetero = metadata.is_hetero
 
         if is_node:
             node_key = str(type_name) if type_name else None
@@ -2021,22 +2003,22 @@ class PyGConverter(BaseGraphConverter):
             # Extract node features (x)
             if hasattr(obj_data, "x") and obj_data.x is not None:
                 cols_list = self._resolve_feature_columns(
+                    metadata,
                     metadata.node_feature_cols,
                     node_key,
                     obj_data.x,
                     "feat_",
-                    is_hetero=is_hetero,
                 )
                 gdf_data.update(self._extract_tensor_columns(obj_data.x, cols_list))
 
             # Extract node labels (y)
             if hasattr(obj_data, "y") and obj_data.y is not None:
                 cols_list = self._resolve_feature_columns(
+                    metadata,
                     metadata.node_label_cols,
                     node_key,
                     obj_data.y,
                     "label_",
-                    is_hetero=is_hetero,
                 )
                 gdf_data.update(self._extract_tensor_columns(obj_data.y, cols_list))
 
@@ -2044,11 +2026,11 @@ class PyGConverter(BaseGraphConverter):
         elif hasattr(obj_data, "edge_attr") and obj_data.edge_attr is not None:
             edge_key = type_name if isinstance(type_name, tuple) else None
             cols_list = self._resolve_feature_columns(
+                metadata,
                 metadata.edge_feature_cols,
                 edge_key,
                 obj_data.edge_attr,
                 "edge_feat_",
-                is_hetero=is_hetero,
             )
             gdf_data.update(self._extract_tensor_columns(obj_data.edge_attr, cols_list))
 
@@ -2149,22 +2131,9 @@ class PyGConverter(BaseGraphConverter):
             Graph metadata containing index names and CRS information.
         """
         # Set index names
-        if metadata.node_index_names:
-            index_names: list[str | None] | None = None
-            # Get index names based on heterogeneity and node type
-            if metadata.is_hetero and node_type and isinstance(metadata.node_index_names, dict):
-                index_names = metadata.node_index_names.get(node_type)
-            elif not metadata.is_hetero and isinstance(metadata.node_index_names, list):
-                index_names = metadata.node_index_names
-
-            # Set index name if available
-            if (
-                index_names
-                and hasattr(gdf.index, "names")
-                and isinstance(index_names, list)
-                and len(index_names) > 0
-            ):
-                gdf.index.name = index_names[0]
+        index_names = self._stored_entry(metadata, metadata.node_index_names, node_type)
+        if index_names and isinstance(index_names, list):
+            gdf.index.name = index_names[0]
 
         # Set CRS
         if metadata.crs and hasattr(gdf, "geometry") and gdf.geometry is not None:
@@ -2265,8 +2234,7 @@ class PyGConverter(BaseGraphConverter):
     def _set_edge_index_names(
         self,
         gdf: gpd.GeoDataFrame,
-        edge_type: str | tuple[str, str, str] | None,
-        is_hetero: bool,
+        edge_type: tuple[str, str, str] | None,
         metadata: GraphMetadata,
     ) -> None:
         """
@@ -2279,23 +2247,14 @@ class PyGConverter(BaseGraphConverter):
         ----------
         gdf : gpd.GeoDataFrame
             The edge GeoDataFrame to configure.
-        edge_type : str, tuple, or None
+        edge_type : tuple or None
             The type of edges in the GeoDataFrame.
-        is_hetero : bool
-            Whether the graph is heterogeneous.
         metadata : GraphMetadata
             Graph metadata containing edge index name information.
         """
-        index_names: list[str | None] | None = None
-        if is_hetero and edge_type and isinstance(metadata.edge_index_names, dict):
-            if isinstance(edge_type, tuple):
-                index_names = metadata.edge_index_names.get(edge_type)
-        elif not is_hetero and isinstance(metadata.edge_index_names, list):
-            index_names = metadata.edge_index_names
-
+        index_names = self._stored_entry(metadata, metadata.edge_index_names, edge_type)
         if (
-            hasattr(gdf.index, "names")
-            and isinstance(index_names, list)
+            isinstance(index_names, list)
             and len(index_names) > 1
             and isinstance(gdf.index, pd.MultiIndex)
         ):
@@ -2662,7 +2621,6 @@ class PyGConverter(BaseGraphConverter):
     def _get_stored_geometries(
         self,
         metadata: GraphMetadata,
-        is_hetero: bool,
         type_key: str | tuple[str, str, str] | None,
         is_node: bool = True,
     ) -> gpd.array.GeometryArray | None:
@@ -2676,8 +2634,6 @@ class PyGConverter(BaseGraphConverter):
         ----------
         metadata : GraphMetadata
             Graph metadata containing stored geometries.
-        is_hetero : bool
-            Whether the graph is heterogeneous.
         type_key : str or tuple or None
             Node type or edge type key.
         is_node : bool, default True
@@ -2692,21 +2648,9 @@ class PyGConverter(BaseGraphConverter):
         if not self.keep_geom:
             return None
 
-        geometries_dict = metadata.node_geometries if is_node else metadata.edge_geometries
-
-        if geometries_dict is None:
-            return None
-
-        # Check for stored geometries
-        if is_hetero and type_key and isinstance(geometries_dict, dict):
-            # Type narrowing: dict could be dict[str, ...] or dict[tuple[str, str, str], ...]
-            wkb_list = cast("dict[object, list[str]]", geometries_dict).get(type_key)
-            if wkb_list is not None:
-                return self._deserialize_geometries(wkb_list, metadata.crs)
-        elif not is_hetero and isinstance(geometries_dict, list):
-            return self._deserialize_geometries(geometries_dict, metadata.crs)
-
-        return None
+        stored = metadata.node_geometries if is_node else metadata.edge_geometries
+        wkb_list = self._stored_entry(metadata, stored, type_key)
+        return None if wkb_list is None else self._deserialize_geometries(wkb_list, metadata.crs)
 
 
 def gdf_to_pyg(
@@ -3486,33 +3430,36 @@ def _validate_hetero_structure(data: HeteroData, metadata: GraphMetadata) -> Non
 
     # Validate tensor shape consistency for each node type
     for node_type in data.node_types:
-        node_data = data[node_type]
-        if hasattr(node_data, "x") and node_data.x is not None:
-            num_nodes = node_data.x.size(0)
+        _validate_node_tensor_sizes(data[node_type], f"Node type '{node_type}': ")
 
-            # Check position tensor consistency
-            if (
-                hasattr(node_data, "pos")
-                and node_data.pos is not None
-                and node_data.pos.size(0) != num_nodes
-            ):
-                msg = (
-                    f"Node type '{node_type}': position tensor size ({node_data.pos.size(0)}) "
-                    f"doesn't match node feature tensor size ({num_nodes})"
-                )
-                raise ValueError(msg)
 
-            # Check label tensor consistency
-            if (
-                hasattr(node_data, "y")
-                and node_data.y is not None
-                and node_data.y.size(0) != num_nodes
-            ):
-                msg = (
-                    f"Node type '{node_type}': label tensor size ({node_data.y.size(0)}) "
-                    f"doesn't match node feature tensor size ({num_nodes})"
-                )
-                raise ValueError(msg)
+def _validate_node_tensor_sizes(node_data: Data | HeteroData, label: str) -> None:
+    """
+    Check that the node tensors of one store have one row per node.
+
+    The feature tensor gives the number of nodes; position and label tensors
+    are optional. Nothing is checked without a feature tensor.
+
+    Parameters
+    ----------
+    node_data : Data or HeteroData
+        Homogeneous graph, or the store of one heterogeneous node type.
+    label : str
+        Start of the error message, naming the nodes that are checked.
+    """
+    x = getattr(node_data, "x", None)
+    if x is None:
+        return
+
+    num_nodes = x.size(0)
+    for attr, name in (("pos", "position"), ("y", "label")):
+        tensor = getattr(node_data, attr, None)
+        if tensor is not None and tensor.size(0) != num_nodes:
+            msg = (
+                f"{label}{name} tensor size ({tensor.size(0)}) "
+                f"doesn't match node feature tensor size ({num_nodes})"
+            )
+            raise ValueError(msg)
 
 
 def _validate_homo_structure(data: Data, metadata: GraphMetadata) -> None:
@@ -3567,24 +3514,7 @@ def _validate_homo_structure(data: Data, metadata: GraphMetadata) -> None:
         raise ValueError(msg)
 
     # Validate tensor shape consistency
-    if hasattr(data, "x") and data.x is not None:
-        num_nodes = data.x.size(0)
-
-        # Check position tensor consistency
-        if hasattr(data, "pos") and data.pos is not None and data.pos.size(0) != num_nodes:
-            msg = (
-                f"Node position tensor size ({data.pos.size(0)}) "
-                f"doesn't match node feature tensor size ({num_nodes})"
-            )
-            raise ValueError(msg)
-
-        # Check label tensor consistency
-        if hasattr(data, "y") and data.y is not None and data.y.size(0) != num_nodes:
-            msg = (
-                f"Node label tensor size ({data.y.size(0)}) "
-                f"doesn't match node feature tensor size ({num_nodes})"
-            )
-            raise ValueError(msg)
+    _validate_node_tensor_sizes(data, "Node ")
 
     # Validate edge tensor consistency
     if hasattr(data, "edge_index") and data.edge_index is not None:

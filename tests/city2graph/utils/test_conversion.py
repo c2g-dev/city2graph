@@ -797,6 +797,23 @@ class TestNxToGdf:
         assert nodes.geometry.iloc[0].equals(Point(0, 0))
         assert edges.empty
 
+    @pytest.mark.parametrize("names", [["id"], {"other": ["id"]}, None])
+    def test_index_names_not_recorded_for_heterogeneous_type(
+        self, names: list[str] | dict[str, list[str]] | None, sample_crs: str
+    ) -> None:
+        """A type without recorded index names is restored with an unnamed index."""
+        graph = nx.Graph(
+            crs=sample_crs,
+            is_hetero=True,
+            node_types=["building"],
+            edge_types=[],
+            node_index_names=names,
+        )
+        graph.add_node(0, pos=(0, 0), _original_index=7, node_type="building")
+        nodes, edges = utils.nx_to_gdf(graph)
+        pd.testing.assert_index_equal(nodes["building"].index, pd.Index([7]))
+        assert edges == {}
+
     def test_nx_to_gdf_empty_graph_no_nodes(self, sample_crs: str) -> None:
         """Test nx_to_gdf with a completely empty graph (no nodes)."""
         G = nx.Graph()
