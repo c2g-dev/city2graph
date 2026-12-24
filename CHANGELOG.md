@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 ### Fixed
+- Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
 - `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation
