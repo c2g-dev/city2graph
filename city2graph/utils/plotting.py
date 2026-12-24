@@ -120,7 +120,8 @@ def plot_graph(  # noqa: PLR0913, PLR0917
         dictionary mapping node types to marker sizes.
     edge_color : str, float, pd.Series, or dict, optional
         Color for edges. Can be a scalar, column name, Series, or a dictionary
-        mapping edge types to colors for heterogeneous graphs.
+        mapping edge types to colors for heterogeneous graphs. By default white,
+        or one color per edge type when heterogeneous layers share one axis.
     edge_linewidth : float, pd.Series, or dict, optional
         Line width for edges. Can be a scalar, column name, Series, or a
         dictionary mapping edge types to line widths.
@@ -500,7 +501,7 @@ def _resolve_style_kwargs(
                 ),
                 "color": _or_default(
                     _get_style_param(global_kwargs, "edge_color", type_key),
-                    default_color,
+                    default_color or PLOT_DEFAULTS["edge_color"],
                 ),
             }
         )

@@ -27,7 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sped up `morphological_graphs()` with a centre and distances: reachability is tested for all cells and buildings at once, and blocks too far from every reachable street are no longer divided into cells. The same cells and relations are returned; cell coordinates can differ by about 1 mm where only a left-out block would have made the tessellation repeat with snapped coordinates.
 
 ### Fixed
+- `create_tessellation()` without `primary_barriers` now forwards additional keyword arguments such as `grid_size` and `clip` to `momepy.morphological_tessellation()`, as documented. They were silently ignored.
+- Made edges reproducible between runs for string ids. `euclidean_minimum_spanning_tree()` could select different edges when candidates had equal weights, and `delaunay_graph()`, `gabriel_graph()`, `relative_neighborhood_graph()`, `contiguity_graph()` and the `("place", "touched_to", "place")` edges of `morphological_graph()` came back in a different row order. Edges now follow the input order, so the row order, and the tree chosen among ties, can differ once from earlier versions.
+- `plot_graph()` now draws edges in their own default colour, white. Homogeneous graphs and heterogeneous subplots used the default node colour for both.
 - Raised the minimum `overturemaps` version to 2.1.2. Earlier releases were withdrawn from PyPI because they depend on `orjson`, which has unpatched vulnerabilities (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189 and CVE-2026-120506).
+- Fixed `add_metapaths_by_weight()` for NetworkX input with GeoDataFrame output: new edges were labelled with internal node ids, which gave wrong node pairs and geometries for integer ids and a `KeyError` for other ids. The function also no longer modifies the graph or edge dictionary passed to it, and respects `as_nx` when no edges can be added.
+- Fixed geometry columns in `gdf_to_nx()` and `nx_to_gdf()`: `keep_geom=False` no longer fails when the active geometry column is not named `geometry`, heterogeneous graphs restore secondary geometry columns as geometries, and each secondary column keeps its own CRS instead of being relabelled with that of the active column.
+- `bridge_nodes()`, `add_metapaths()` and `load_overture_data()` now raise a `TypeError` for unknown keyword arguments. Misspelt options were silently ignored and the defaults used instead.
 
 ### Documentation
 - Added the official City2Graph Agent Skill (`skills/city2graph/`) with one reference per module, an installation guide, and publication of the raw skill files and a ZIP bundle with the documentation site.

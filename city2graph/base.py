@@ -102,9 +102,10 @@ class GraphMetadata:
             dict[tuple[str, str, str], list[str | None] | None] | list[str | None] | None
         ) = None
 
-        # Geometry column tracking
-        self.node_geom_cols: list[str] = []
-        self.edge_geom_cols: list[str] = []
+        # Geometry column tracking: the CRS of each geometry column, nested by type for
+        # heterogeneous graphs. Graphs from earlier versions hold a list of names.
+        self.node_geom_cols: dict[str, Any] | list[str] = {}
+        self.edge_geom_cols: dict[Any, Any] | list[str] = {}
 
         # PyTorch Geometric specific metadata
         self.node_mappings: dict[str, dict[str, dict[str | int, int] | str | list[str | int]]] = {}
@@ -1148,6 +1149,26 @@ def row_batches(rows: int, columns: int) -> Iterator[slice]:
     size = max(1, min(256, (8 * 1024 * 1024) // max(8 * columns, 1)))
     for start in range(0, rows, size):
         yield slice(start, min(start + size, rows))
+
+
+def geometry_column_crs(gdf: gpd.GeoDataFrame) -> dict[str, Any]:
+    """
+    Map every geometry column of a GeoDataFrame to its CRS.
+
+    Secondary geometry columns can use another CRS than the active one, so each
+    column is recorded separately.
+
+    Parameters
+    ----------
+    gdf : geopandas.GeoDataFrame
+        The GeoDataFrame to inspect.
+
+    Returns
+    -------
+    dict[str, Any]
+        CRS keyed by geometry column name.
+    """
+    return {col: gdf[col].crs for col in gdf.select_dtypes(include=["geometry"]).columns}
 
 
 def frame_records(frame: pd.DataFrame) -> Iterator[dict[Any, Any]]:

@@ -108,7 +108,7 @@ _IMPASSABLE_ROAD_FLAGS = frozenset({"is_under_construction", "is_abandoned"})
 _SPEED_UNIT_TO_KPH = {"km/h": 1.0, "mph": 1.609344}
 
 
-def load_overture_data(
+def load_overture_data(  # noqa: PLR0913
     area: list[float] | Polygon | MultiPolygon | gpd.GeoSeries | gpd.GeoDataFrame | None = None,
     place_name: str | None = None,
     types: list[str] | None = None,
@@ -120,7 +120,8 @@ def load_overture_data(
     connect_timeout: float | None = None,
     request_timeout: float | None = None,
     use_stac: bool = True,
-    **kwargs: bool,
+    *,
+    keep_outer_neighbors: bool = False,
 ) -> dict[str, gpd.GeoDataFrame]:
     """
     Load data from Overture Maps using the CLI tool and optionally save to GeoJSON files.
@@ -188,10 +189,9 @@ def load_overture_data(
     use_stac : bool, default True
         Whether to use Overture's STAC-geoparquet catalog to speed up queries. If False,
         data will be read normally without the STAC optimization.
-    **kwargs
-        Additional keyword arguments:
-        - keep_outer_neighbors (bool, default False): Whether to keep segments that
-          partially intersect the boundary (True) or only those fully within (False).
+    keep_outer_neighbors : bool, default False
+        Whether to keep segments that partially intersect the boundary (True) or only
+        those fully within (False).
 
     Returns
     -------
@@ -276,7 +276,7 @@ def load_overture_data(
             connect_timeout,
             request_timeout,
             use_stac,
-            keep_outer_neighbors=kwargs.get("keep_outer_neighbors", False),
+            keep_outer_neighbors=keep_outer_neighbors,
         )
         if return_data:
             result[data_type] = gdf
