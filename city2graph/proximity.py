@@ -15,7 +15,6 @@ from __future__ import annotations
 # Standard library imports
 import logging
 import math
-import warnings
 from dataclasses import dataclass
 from itertools import pairwise
 from numbers import Real
@@ -53,7 +52,10 @@ from .base import closest_positions
 from .base import distance_batches
 from .base import frame_records
 from .base import geometry_column_crs
+from .base import resolve_as_nx
 from .base import row_batches
+from .base import validate_contiguity
+from .base import validate_duplicate_edges
 from .utils import gdf_to_nx
 from .utils import nx_to_gdf
 from .utils import symmetrize_edges
@@ -1291,50 +1293,6 @@ class GraphBuilder:
         return nodes, edges
 
 
-def _validate_duplicate_edges(
-    duplicate_edges: bool,
-    as_nx: bool,
-    target_gdf: gpd.GeoDataFrame | None = None,
-) -> None:
-    """
-    Validate ``duplicate_edges`` against incompatible output options.
-
-    Reciprocal (u, v) / (v, u) rows can only be represented in GeoDataFrame
-    output of undirected graphs, so conflicting combinations are rejected
-    before any computation happens.
-
-    Parameters
-    ----------
-    duplicate_edges : bool
-        Whether the caller requested reciprocal edge rows.
-    as_nx : bool
-        Whether the caller requested NetworkX output.
-    target_gdf : geopandas.GeoDataFrame, optional
-        Target GeoDataFrame triggering the directed graph variant, if any.
-
-    Raises
-    ------
-    ValueError
-        If ``duplicate_edges`` is combined with ``as_nx=True`` or with a
-        directed graph variant.
-    """
-    if not duplicate_edges:
-        return
-    if as_nx:
-        msg = (
-            "duplicate_edges=True is not supported with as_nx=True: an "
-            "undirected nx.Graph cannot hold reciprocal (u, v) and (v, u) "
-            "edges. Use as_nx=False to get a symmetrized edge GeoDataFrame."
-        )
-        raise ValueError(msg)
-    if target_gdf is not None:
-        msg = (
-            "duplicate_edges=True is not supported with target_gdf: the "
-            "resulting graph is directed, so its edges are not symmetrized."
-        )
-        raise ValueError(msg)
-
-
 # ============================================================================
 # GRAPH GENERATORS
 # ============================================================================
@@ -1411,17 +1369,9 @@ def knn_graph(
         If `k` is greater than or equal to the number of available nodes.
         If `duplicate_edges` is True together with `as_nx=True` or `target_gdf`.
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx, target_gdf)
+    validate_duplicate_edges(duplicate_edges, as_nx, target_gdf)
 
     # Handle directed variant
     if target_gdf is not None:
@@ -1556,17 +1506,9 @@ def delaunay_graph(
        Delaunay triangulation. International Journal of Computer & Information Sciences, 9(3),
        219-242. https://doi.org/10.1007/BF00977785
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
@@ -1652,17 +1594,9 @@ def gabriel_graph(
        variation analysis. Systematic zoology, 18(3), 259-278.
        https://doi.org/10.2307/2412323
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
@@ -1816,17 +1750,9 @@ def relative_neighborhood_graph(
        set. Pattern recognition, 12(4), 261-268.
        https://doi.org/10.1016/0031-3203(80)90066-7
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
@@ -1945,17 +1871,9 @@ def euclidean_minimum_spanning_tree(
        SIGKDD international conference on Knowledge discovery and data mining (pp.
        603-612). https://doi.org/10.1145/1835804.1835882
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
@@ -2158,17 +2076,9 @@ def fixed_radius_graph(
        finding fixed-radius near neighbors. Information processing letters, 6(6),
        209-212. https://doi.org/10.1016/0020-0190(77)90070-9
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx, target_gdf)
+    validate_duplicate_edges(duplicate_edges, as_nx, target_gdf)
     _validate_radius(radius)
 
     if target_gdf is not None:
@@ -2327,17 +2237,9 @@ def waxman_graph(
        selected areas in communications, 6(9), 1617-1622.
        https://doi.org/10.1109/49.12889
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
 
     rng = np.random.default_rng(seed)
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
@@ -2581,15 +2483,7 @@ def bridge_nodes(
     - The resulting structure is ideal for heterogeneous graph neural networks,
       multi-layer network analysis, and cross-domain spatial relationship modeling
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     if len(nodes_dict) < 2:
         msg = "`nodes_dict` needs at least two layers"
@@ -2891,15 +2785,7 @@ def group_nodes(
       (_prepare_nodes, _distance_matrix, _add_edges) to ensure consistency with other
       proximity functions.
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
     relation = _relation_from_predicate(predicate)
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
@@ -3068,17 +2954,9 @@ def contiguity_graph(
     relative_neighborhood_graph : Generate relative neighborhood graphs.
     waxman_graph : Generate probabilistic Waxman graphs.
     """
-    if as_nx is not None:
-        warnings.warn(
-            "`as_nx` is deprecated and will be removed in a future release. "
-            "Use `gdf_to_nx()` on the returned GeoDataFrames instead to "
-            "obtain a NetworkX graph.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    as_nx = bool(as_nx)
+    as_nx = resolve_as_nx(as_nx)
 
-    _validate_duplicate_edges(duplicate_edges, as_nx)
+    validate_duplicate_edges(duplicate_edges, as_nx)
     _validate_contiguity_input(gdf, contiguity)
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     metric.validate(gdf.crs)
@@ -3646,9 +3524,7 @@ def _validate_contiguity_input(gdf: gpd.GeoDataFrame, contiguity: str) -> None:
             "Please provide a valid GeoDataFrame with polygon geometries."
         )
         raise TypeError(msg)
-    if contiguity not in {"queen", "rook"}:
-        msg = "Invalid contiguity type: must be 'queen' or 'rook'"
-        raise ValueError(msg)
+    validate_contiguity(contiguity)
 
 
 def _create_spatial_weights(
