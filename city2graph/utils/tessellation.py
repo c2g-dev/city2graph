@@ -134,7 +134,7 @@ def create_tessellation(
             segment,
             threshold,
             n_jobs,
-            **kwargs,
+            **typing.cast("dict[str, Any]", kwargs),
         )
 
     return _create_morphological_tessellation(
@@ -681,6 +681,7 @@ def _create_enclosed_tessellation(
     segment: float,
     threshold: float,
     n_jobs: int,
+    needed_enclosures: typing.Callable[[gpd.GeoDataFrame], np.ndarray] | None = None,
     **kwargs: object,
 ) -> gpd.GeoDataFrame:
     """
@@ -707,6 +708,9 @@ def _create_enclosed_tessellation(
         The threshold for snapping skeleton endpoints.
     n_jobs : int
         The number of jobs to use for parallel processing.
+    needed_enclosures : Callable[[geopandas.GeoDataFrame], numpy.ndarray], optional
+        Tells for every enclosure whether its cells can matter to the caller.
+        The enclosures it rules out are not divided and have no cells.
     **kwargs : object
         Additional keyword arguments passed to momepy.
 
@@ -731,6 +735,11 @@ def _create_enclosed_tessellation(
         enclosure_id="eID",
         clip=derived_limit and limit is not None,
     )
+
+    if needed_enclosures is not None and not enclosures.empty:
+        enclosures = _without_unneeded_enclosures(
+            enclosures, geometry, needed_enclosures(enclosures), threshold
+        )
 
     if not enclosures.empty:
         run_enclosed_tessellation = partial(
@@ -775,6 +784,50 @@ def _create_enclosed_tessellation(
         for i, j in zip(tessellation["enclosure_index"], tessellation.index, strict=False)
     ]
     return tessellation.reset_index(drop=True)
+
+
+def _without_unneeded_enclosures(
+    enclosures: gpd.GeoDataFrame,
+    geometry: gpd.GeoDataFrame | gpd.GeoSeries,
+    needed: np.ndarray,
+    threshold: float,
+) -> gpd.GeoDataFrame:
+    """
+    Leave out the enclosures that would be divided although no cell is needed.
+
+    Enclosures that momepy would keep whole cost nothing and stay, so that the
+    numbers it gives to enclosures without buildings do not change.
+
+    Parameters
+    ----------
+    enclosures : geopandas.GeoDataFrame
+        The enclosures to tessellate within.
+    geometry : geopandas.GeoDataFrame or geopandas.GeoSeries
+        The geometries to tessellate around.
+    needed : numpy.ndarray
+        Whether the cells of each enclosure can matter to the caller.
+    threshold : float
+        Share of a building that must lie in an enclosure to count there.
+
+    Returns
+    -------
+    geopandas.GeoDataFrame
+        The enclosures to tessellate, with their original index.
+    """
+    shapes = np.asarray(enclosures.geometry)
+    buildings = np.asarray(geometry.geometry)
+    unneeded = np.flatnonzero(~needed)
+    inside, which = geometry.sindex.query(shapes[unneeded], predicate="intersects")
+    shared = shapely.area(shapely.intersection(buildings[which], shapes[unneeded][inside]))
+    counted = shared > shapely.area(buildings[which]) * threshold
+    divided = np.bincount(inside[counted], minlength=len(unneeded)) > 1
+    keep = np.ones(len(enclosures), dtype=bool)
+    keep[unneeded[divided]] = False
+    left, _ = geometry.sindex.query(shapes[keep], predicate="intersects")
+    # momepy needs at least one enclosure to divide.
+    if not keep.any() or np.bincount(left, minlength=1).max() < 2:
+        return enclosures
+    return enclosures.loc[keep]
 
 
 def _recover_tessellation_without_splits(

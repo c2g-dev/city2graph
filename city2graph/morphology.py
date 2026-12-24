@@ -35,12 +35,14 @@ import logging
 import math
 import typing
 import warnings
+from functools import partial
 
 # Third-party imports
 import geopandas as gpd
 import networkx as nx
 import numpy as np
 import pandas as pd
+import shapely
 from shapely import STRtree
 from shapely.creation import linestrings as sh_linestrings
 from shapely.geometry import LineString
@@ -496,6 +498,9 @@ def morphological_graphs(  # noqa: PLR0913, PLR0917
         limit=context.limit,
         n_jobs=context.tessellation_n_jobs,
         suppress_empty_error=True,
+        needed_enclosures=partial(
+            _enclosures_within_reach, context=context, distance=max(distance_values)
+        ),
     )
     return {
         d: _graph_for_distance(context, d, base_tessellation=base_tessellation)
@@ -875,6 +880,66 @@ def _segments_for_distance(
     return segments_filtered, segments_buffer
 
 
+def _enclosures_within_reach(
+    enclosures: gpd.GeoDataFrame,
+    *,
+    context: _MorphologyContext,
+    distance: float,
+) -> np.ndarray:
+    """
+    Tell which enclosures can hold a cell that the reachability filter keeps.
+
+    A cell is kept when its centroid lies within ``extent_buffer`` of a street
+    reached within ``distance``. The centroid of a cell lies in the convex hull of
+    its enclosure, so an enclosure whose hull is farther than that from every
+    such street has no cell to keep. Enclosures touched by a reachable building
+    also count, because buildings without any cell are treated separately.
+
+    Parameters
+    ----------
+    enclosures : geopandas.GeoDataFrame
+        The enclosures about to be tessellated.
+    context : _MorphologyContext
+        Validated inputs and options shared by the pipeline.
+    distance : float
+        Largest network distance from the centre that will be asked for.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean array with one value per enclosure.
+    """
+    field = context.field
+    if field is None or math.isinf(context.extent_buffer):
+        return np.ones(len(enclosures), dtype=bool)
+    reached = [
+        record[2]
+        for record in field.edge_records
+        if record is field.source_edge
+        or min(field.endpoint_lengths.get(node, math.inf) for node in record[:2]) <= distance
+    ]
+    shapes = np.asarray(enclosures.geometry)
+    needed = np.zeros(len(enclosures), dtype=bool)
+    # One metre more than the limit leaves room for rounding.
+    near, _ = STRtree(reached).query(
+        shapely.convex_hull(shapes), predicate="dwithin", distance=context.extent_buffer + 1.0
+    )
+    needed[near] = True
+    buildings = context.buildings.iloc[
+        _geometry_ilocs_within_network_distance(
+            context.buildings.geometry.centroid,
+            context.segments,
+            context.center_point,
+            distance,
+            context.extent_buffer,
+            field=field,
+        )
+    ]
+    touched, _ = buildings.sindex.query(shapes, predicate="intersects")
+    needed[touched] = True
+    return needed
+
+
 def _create_enclosed_tessellation(
     buildings_gdf: gpd.GeoDataFrame,
     barriers: gpd.GeoDataFrame,
@@ -882,6 +947,7 @@ def _create_enclosed_tessellation(
     limit: gpd.GeoDataFrame | gpd.GeoSeries | BaseGeometry | None,
     n_jobs: int,
     suppress_empty_error: bool,
+    needed_enclosures: typing.Callable[[gpd.GeoDataFrame], np.ndarray] | None = None,
 ) -> gpd.GeoDataFrame | None:
     """
     Create the enclosed tessellation from buildings and prepared barriers.
@@ -909,6 +975,9 @@ def _create_enclosed_tessellation(
         empty tessellation internally, so the conversion applies to the
         barrier-free morphological path (and the empty result is handled by
         the caller's empty-tessellation fallback instead).
+    needed_enclosures : Callable[[geopandas.GeoDataFrame], numpy.ndarray], optional
+        Tells which enclosures can hold a cell the caller keeps; see
+        :func:`_enclosures_within_reach`. By default all are tessellated.
 
     Returns
     -------
@@ -921,6 +990,8 @@ def _create_enclosed_tessellation(
         tessellation_kwargs["limit"] = limit
     if n_jobs != -1:
         tessellation_kwargs["n_jobs"] = n_jobs
+    if needed_enclosures is not None and not barriers.empty:
+        tessellation_kwargs["needed_enclosures"] = needed_enclosures
     try:
         return create_tessellation(
             buildings_gdf,
@@ -3312,53 +3383,81 @@ def _geometry_ilocs_within_network_distance(
     if field is None:
         return []
 
-    return [
-        iloc
-        for iloc, geometry in enumerate(geometries)
-        if _reachable_within_caps(
-            geometry,
-            field.endpoint_lengths,
-            _candidate_edge_records(geometry, field, extent_buffer),
-            field.source_edge,
-            field.source_along,
-            field.source_access,
-            max_distance,
-            extent_buffer,
-        )
-    ]
+    if math.isinf(extent_buffer):
+        return [
+            iloc
+            for iloc, geometry in enumerate(geometries)
+            if _reachable_within_caps(
+                geometry,
+                field.endpoint_lengths,
+                field.edge_records,
+                field.source_edge,
+                field.source_along,
+                field.source_access,
+                max_distance,
+                extent_buffer,
+            )
+        ]
+    return _ilocs_within_caps(np.asarray(geometries), field, max_distance, extent_buffer)
 
 
-def _candidate_edge_records(
-    point: Point,
+def _ilocs_within_caps(
+    points: np.ndarray,
     field: _ReachabilityField,
+    max_distance: float,
     extent_buffer: float,
-) -> list[tuple[typing.Hashable, typing.Hashable, LineString, float]]:
+) -> list[int]:
     """
-    Restrict the network edges worth testing for a single destination point.
+    Apply :func:`_reachable_within_caps` to many points in array operations.
 
-    Only edges whose perpendicular access distance is within ``extent_buffer`` can
-    satisfy the access cap, so the field's STRtree returns just the edges in that
-    neighbourhood. When ``extent_buffer`` is infinite no spatial restriction is
-    possible and every edge is returned, preserving the exhaustive behaviour.
+    The same projections and comparisons are evaluated for every pair of a point
+    and an edge within ``extent_buffer`` of it, so the points kept are the same as
+    when each point is tested on its own.
 
     Parameters
     ----------
-    point : shapely.geometry.Point
-        The destination point being tested.
+    points : numpy.ndarray
+        The destination points to test, in their original order.
     field : _ReachabilityField
         The shared cost field whose STRtree indexes the edge geometries.
+    max_distance : float
+        Maximum network distance from the centre to the projection foot.
     extent_buffer : float
-        Maximum perpendicular access distance from a street to the point.
+        Maximum perpendicular access distance from the foot to a point.
 
     Returns
     -------
-    list[tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]]
-        The subset of ``field.edge_records`` near ``point``.
+    list[int]
+        Integer positions of the reachable points, in ascending order.
     """
-    if math.isinf(extent_buffer):
-        return field.edge_records
-    candidate_ilocs = field.edge_tree.query(point, predicate="dwithin", distance=extent_buffer)
-    return [field.edge_records[iloc] for iloc in candidate_ilocs]
+    records = field.edge_records
+    unreachable = math.inf
+    from_length = np.array([field.endpoint_lengths.get(r[0], unreachable) for r in records])
+    to_length = np.array([field.endpoint_lengths.get(r[1], unreachable) for r in records])
+    lines = np.array([r[2] for r in records], dtype=object)
+    lengths = np.array([r[3] for r in records])
+    is_source = np.array([r is field.source_edge for r in records])
+
+    point_ilocs, edge_ilocs = field.edge_tree.query(
+        points, predicate="dwithin", distance=extent_buffer
+    )
+    # An edge without a reachable endpoint is never a way to a point.
+    usable = np.isfinite(np.minimum(from_length, to_length))[edge_ilocs]
+    point_ilocs, edge_ilocs = point_ilocs[usable], edge_ilocs[usable]
+
+    near_points, near_lines = points[point_ilocs], lines[edge_ilocs]
+    along = shapely.line_locate_point(near_lines, near_points)
+    access = shapely.distance(near_points, shapely.line_interpolate_point(near_lines, along))
+    cost = np.minimum(
+        from_length[edge_ilocs] + along,
+        to_length[edge_ilocs] + np.maximum(lengths[edge_ilocs] - along, 0.0),
+    )
+    on_source = is_source[edge_ilocs]
+    cost[on_source] = np.minimum(
+        cost[on_source], field.source_access + np.abs(along[on_source] - field.source_along)
+    )
+    kept = (access <= extent_buffer) & (cost <= max_distance)
+    return [int(iloc) for iloc in np.unique(point_ilocs[kept])]
 
 
 def _ensure_graph_edge_lengths(graph: nx.Graph) -> None:
@@ -3501,8 +3600,7 @@ def _reachable_within_caps(
     endpoint_lengths : dict[typing.Hashable, float]
         Shortest-path cost from the centre to each reachable network node.
     edge_records : list[tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]]
-        Candidate edges to examine, typically the subset near ``point`` returned
-        by :func:`_candidate_edge_records`.
+        Candidate edges to examine.
     source_edge : tuple[typing.Hashable, typing.Hashable, shapely.geometry.LineString, float]
         The edge onto which the centre was snapped.
     source_along : float
