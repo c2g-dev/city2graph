@@ -487,6 +487,29 @@ class TestNxToGdf:
         for edge_type, original in sample_hetero_edges_dict.items():
             assert_geodataframe_equal(edges_dict_converted[edge_type][original.columns], original)
 
+    @pytest.mark.parametrize("hetero", [False, True])
+    @pytest.mark.parametrize("tz", [None, "Asia/Tokyo"])
+    def test_datetime_node_ids_keep_their_edges(
+        self, tz: str | None, hetero: bool, sample_crs: str
+    ) -> None:
+        """Edges between nodes identified by dates survive, with or without a time zone."""
+        ids = pd.date_range("2024-01-01", periods=2, tz=tz)
+        nodes = gpd.GeoDataFrame(geometry=[Point(0, 0), Point(1, 0)], index=ids, crs=sample_crs)
+        edges = gpd.GeoDataFrame(
+            {"weight": [7.0]},
+            geometry=[LineString([(0, 0), (1, 0)])],
+            index=pd.MultiIndex.from_arrays([ids[:1], ids[1:]]),
+            crs=sample_crs,
+        )
+        edge_type = ("day", "precedes", "day")
+
+        graph = gdf_to_nx({"day": nodes}, {edge_type: edges}) if hetero else gdf_to_nx(nodes, edges)
+        _, restored = nx_to_gdf(graph)
+
+        restored_edges = restored[edge_type] if isinstance(restored, dict) else restored
+        assert restored_edges.index.tolist() == [(ids[0], ids[1])]
+        assert restored_edges["weight"].tolist() == [7.0]
+
     @pytest.mark.parametrize("offset", [0.0, 0.001])
     @pytest.mark.parametrize("multigraph", [False, True])
     def test_endpoint_ids_override_geometry(self, offset: float, multigraph: bool) -> None:
