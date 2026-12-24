@@ -28,7 +28,7 @@ from shapely.geometry import Point
 from shapely.geometry import Polygon
 from shapely.geometry import box
 
-from city2graph.proximity import SparseNetwork
+from city2graph.network_search import SparseNetwork
 from city2graph.proximity import bridge_nodes
 from city2graph.proximity import contiguity_graph
 from city2graph.proximity import delaunay_graph
@@ -1567,7 +1567,7 @@ def _network_proximity_results(case: str) -> list[gpd.GeoDataFrame]:
 def test_network_searches_match_networkx(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Sparse network searches keep the NetworkX distances, edges and path geometries."""
     with monkeypatch.context() as patch:
-        patch.setattr("city2graph.proximity.SparseNetwork.from_graph", _without_sparse_network)
+        patch.setattr("city2graph.network_search.SparseNetwork.from_graph", _without_sparse_network)
         expected = _network_proximity_results(case)
     sparse_search, _ = _count_searches(monkeypatch)
     actual = _network_proximity_results(case)

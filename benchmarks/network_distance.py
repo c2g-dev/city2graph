@@ -111,8 +111,8 @@ def network_distances(
     """
     import numpy as np
 
-    from city2graph.proximity import NetworkXSearch
-    from city2graph.proximity import SparseNetwork
+    from city2graph.network_search import NetworkXSearch
+    from city2graph.network_search import SparseNetwork
 
     if backend == "sparse":
         network = SparseNetwork.from_graph(graph, weight)

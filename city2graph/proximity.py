@@ -17,7 +17,6 @@ import logging
 import math
 from dataclasses import dataclass
 from itertools import pairwise
-from numbers import Real
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
@@ -27,9 +26,6 @@ if TYPE_CHECKING:  # Only needed for typing annotations
     from collections.abc import Hashable
     from collections.abc import Iterable
     from collections.abc import Iterator
-    from collections.abc import Sequence
-
-    from scipy import sparse
 
 
 # Third-party imports
@@ -47,15 +43,17 @@ from shapely.geometry import LineString
 
 # Local imports
 from .base import GeoDataProcessor
-from .base import adjacency
 from .base import closest_positions
-from .base import distance_batches
 from .base import frame_records
 from .base import geometry_column_crs
 from .base import resolve_as_nx
 from .base import row_batches
 from .base import validate_contiguity
 from .base import validate_duplicate_edges
+from .network_search import NetworkXSearch
+from .network_search import SparseNetwork
+from .network_search import SparseSearch
+from .network_search import resolve_network_weight_attribute
 from .utils import gdf_to_nx
 from .utils import nx_to_gdf
 from .utils import symmetrize_edges
@@ -79,628 +77,6 @@ __all__ = [
 
 # Simple type alias for readability
 EdgePair = tuple[Any, Any]
-
-AUTO_NETWORK_LENGTH_ATTR = "__c2g_edge_length"
-_FAST_REAL_TYPES = (float, int, np.floating, np.integer)
-_REAL_NUMBER_TYPES = (*_FAST_REAL_TYPES, Real)
-_MAX_WEIGHT_ERROR_EXAMPLES = 3
-
-
-def _validate_preferred_network_weight(graph: nx.Graph, preferred_attr: str) -> None:
-    """
-    Validate a user-supplied network edge weight attribute in a single pass.
-
-    Checks that every edge provides a real numeric value that is non-negative
-    and not NaN (positive infinity is permitted to represent impassable edges).
-    Missing or non-numeric weights take precedence over negative/NaN values,
-    matching the original two-stage error priority.
-
-    Parameters
-    ----------
-    graph : networkx.Graph
-        Network graph whose edges are validated.
-    preferred_attr : str
-        Edge attribute name to check.
-
-    Raises
-    ------
-    ValueError
-        If any edge is missing a numeric value or has a negative or NaN weight.
-    """
-    missing: list[EdgePair] = []
-    invalid: list[EdgePair] = []
-    for u, v, data in graph.edges(data=True):
-        value = data.get(preferred_attr)
-        # Both negative values and NaN fail ``>= 0`` while +inf passes.
-        if isinstance(value, _FAST_REAL_TYPES):
-            if value >= 0:
-                continue
-        elif isinstance(value, Real):
-            if float(value) >= 0:
-                continue
-        else:
-            missing.append((u, v))
-            if len(missing) == _MAX_WEIGHT_ERROR_EXAMPLES:
-                break
-            continue
-        if len(invalid) < _MAX_WEIGHT_ERROR_EXAMPLES:
-            invalid.append((u, v))
-
-    if missing:
-        sample = ", ".join(map(str, missing))
-        msg = (
-            f"Edges missing numeric '{preferred_attr}' attribute required for network weights;"
-            f" examples: {sample}"
-        )
-        raise ValueError(msg)
-    if invalid:
-        sample = ", ".join(map(str, invalid))
-        msg = f"Network weights in '{preferred_attr}' must be non-negative and not NaN; examples: {sample}"
-        raise ValueError(msg)
-
-
-def _resolve_network_weight_attribute(
-    graph: nx.Graph,
-    pos: dict[Any, tuple[float, float]],
-    preferred_attr: str | None,
-    geometry_column: Hashable | None,
-) -> str:
-    """
-    Return edge weight attribute, computing lengths when unspecified.
-
-    This helper function determines which edge attribute to use for network
-    distance calculations. If a preferred attribute is specified, it validates
-    that all edges have non-negative numeric values other than NaN. Positive
-    infinity is allowed to represent an impassable edge.
-    Otherwise, it computes edge lengths automatically from geometries or node
-    positions.
-
-    Parameters
-    ----------
-    graph : networkx.Graph
-        The network graph containing edges.
-    pos : dict[Any, tuple[float, float]]
-        Mapping from node IDs to (x, y) coordinate tuples.
-    preferred_attr : str or None
-        Preferred edge attribute name to use as weight. If None, lengths
-        are computed automatically.
-    geometry_column : hashable or None
-        Name of the network's active geometry column, if present.
-
-    Returns
-    -------
-    str
-        Name of the edge attribute to use for network weights.
-
-    Raises
-    ------
-    ValueError
-        If preferred_attr is specified but some edges are missing this
-        attribute or its values are non-numeric, negative, or NaN.
-    """
-    if preferred_attr:
-        _validate_preferred_network_weight(graph, preferred_attr)
-        return preferred_attr
-
-    for u, v, data in graph.edges(data=True):
-        existing = data.get(AUTO_NETWORK_LENGTH_ATTR)
-        if isinstance(existing, _REAL_NUMBER_TYPES):
-            continue
-        geom = data.get(geometry_column)
-        if geom is not None and hasattr(geom, "length"):
-            candidate = float(getattr(geom, "length", 0.0))
-        elif u in pos and v in pos:
-            ux, uy = pos[u]
-            vx, vy = pos[v]
-            candidate = math.hypot(vx - ux, vy - uy)
-        else:
-            candidate = 0.0
-        data[AUTO_NETWORK_LENGTH_ATTR] = candidate
-
-    return AUTO_NETWORK_LENGTH_ATTR
-
-
-# Shortest-path searches shared by the network distance metric.
-# Unbounded searches from many origins reuse one sparse matrix; NetworkX remains
-# the reference for distances and for the paths chosen among equal-length routes.
-
-
-def _first_predecessor_path(
-    source: Hashable, target: Hashable, predecessors: dict[Any, list[Any]]
-) -> list[Any] | None:
-    """
-    Return the path selected by the first NetworkX predecessors.
-
-    The first predecessor of each node is the one that reached it at its final
-    distance, which is the path NetworkX builds from strict improvements.
-
-    Parameters
-    ----------
-    source : hashable
-        Search origin.
-    target : hashable
-        Search destination.
-    predecessors : dict
-        Predecessor lists from :func:`networkx.dijkstra_predecessor_and_distance`.
-
-    Returns
-    -------
-    list or None
-        Nodes from source to target, or None for an unreached target.
-    """
-    if target not in predecessors:
-        return None
-    path = [target]
-    while path[-1] != source:
-        path.append(predecessors[path[-1]][0])
-    path.reverse()
-    return path
-
-
-class NetworkXSearch:
-    """
-    Single-origin search computed by NetworkX.
-
-    The search retains the predecessor lists and lengths of one Dijkstra
-    traversal so that distances and paths share the same traversal.
-
-    Parameters
-    ----------
-    graph : networkx.Graph
-        Network to search.
-    source : hashable
-        Search origin.
-    weight : str
-        Edge weight attribute.
-    cutoff : float, optional
-        Maximum explored distance; nodes at the cutoff are included.
-    """
-
-    def __init__(
-        self, graph: nx.Graph, source: Hashable, weight: str, cutoff: float | None
-    ) -> None:
-        """
-        Run one Dijkstra traversal and retain its predecessor tree.
-
-        Nodes beyond ``cutoff`` are not reached and have no predecessors.
-
-        Parameters
-        ----------
-        graph : networkx.Graph
-            Network to search.
-        source : hashable
-            Search origin.
-        weight : str
-            Edge weight attribute.
-        cutoff : float, optional
-            Maximum explored distance; nodes at the cutoff are included.
-        """
-        self.source = source
-        self.predecessors, self.lengths = nx.dijkstra_predecessor_and_distance(
-            graph, source, cutoff=cutoff, weight=weight
-        )
-
-    def distances(self, targets: Sequence[Hashable]) -> npt.NDArray[np.float64]:
-        """
-        Return distances to targets, with ``inf`` for unreached nodes.
-
-        Targets keep their order, and repeated targets repeat their distance.
-
-        Parameters
-        ----------
-        targets : sequence of hashable
-            Destination nodes.
-
-        Returns
-        -------
-        numpy.ndarray
-            Distance for each target in order.
-        """
-        return np.asarray([self.lengths.get(t, np.inf) for t in targets], dtype=float)
-
-    def distance(self, target: Hashable) -> float:
-        """
-        Return the distance to one target.
-
-        Targets outside the search, including those beyond its cutoff, are
-        reported as unreached.
-
-        Parameters
-        ----------
-        target : hashable
-            Destination node.
-
-        Returns
-        -------
-        float
-            Shortest-path length, or ``inf`` when unreached.
-        """
-        length: float = self.lengths.get(target, math.inf)
-        return length
-
-    def paths(self, targets: Sequence[Hashable]) -> list[list[Any] | None]:
-        """
-        Return the first-predecessor path to each target.
-
-        Paths start at the search origin and end at the target.
-
-        Parameters
-        ----------
-        targets : sequence of hashable
-            Destination nodes.
-
-        Returns
-        -------
-        list
-            Node path, or None for an unreached target, for each target.
-        """
-        return [_first_predecessor_path(self.source, t, self.predecessors) for t in targets]
-
-
-class SparseNetwork:
-    """
-    Directed CSR adjacency built once from a NetworkX graph.
-
-    Undirected edges are stored in both directions. Parallel edges keep their
-    minimum weight, as NetworkX does when it searches a multigraph. Edges with
-    infinite weight are omitted. Explicit zero weights remain edges.
-
-    Parameters
-    ----------
-    graph : networkx.Graph
-        Source network, which may be directed or a multigraph.
-    weight : str
-        Edge weight attribute; missing values count as 1, as in NetworkX.
-    nodes : list
-        Node order of the matrix.
-    matrix : scipy.sparse.csr_matrix
-        Weighted adjacency from row to column.
-    has_infinite : bool
-        Whether infinite-weight edges were omitted.
-    integral : bool
-        Whether every weight is an integer, so finite distances are integers.
-    """
-
-    def __init__(
-        self,
-        graph: nx.Graph,
-        weight: str,
-        nodes: list[Any],
-        matrix: sparse.csr_matrix,
-        has_infinite: bool,
-        integral: bool,
-    ) -> None:
-        """
-        Store the converted network and its node order.
-
-        Use :meth:`from_graph` to build the matrix from a NetworkX graph.
-
-        Parameters
-        ----------
-        graph : networkx.Graph
-            Source network, retained for NetworkX path decisions.
-        weight : str
-            Edge weight attribute.
-        nodes : list
-            Node order of the matrix.
-        matrix : scipy.sparse.csr_matrix
-            Weighted adjacency from row to column.
-        has_infinite : bool
-            Whether infinite-weight edges were omitted.
-        integral : bool
-            Whether every weight is an integer, so finite distances are integers.
-        """
-        self.graph = graph
-        self.weight = weight
-        self.nodes = nodes
-        self.index = {node: i for i, node in enumerate(nodes)}
-        self.matrix = matrix
-        self.has_infinite = has_infinite
-        self.integral = integral
-        self._incoming: tuple[list[int], list[int], list[float]] | None = None
-
-    @classmethod
-    def from_graph(cls, graph: nx.Graph, weight: str) -> SparseNetwork | None:
-        """
-        Convert a NetworkX graph, or return None if NetworkX must be kept.
-
-        Weights must be all floats or all integers. NetworkX adds them with the
-        same rounding as the sparse search and returns floats or integers in the
-        same way; mixed or other numeric types keep NetworkX.
-
-        Parameters
-        ----------
-        graph : networkx.Graph
-            Network with non-negative weights.
-        weight : str
-            Edge weight attribute.
-
-        Returns
-        -------
-        SparseNetwork or None
-            Converted network, or None when the weights cannot be converted exactly.
-        """
-        nodes = list(graph)
-        index = {node: i for i, node in enumerate(nodes)}
-        rows: list[int] = []
-        cols: list[int] = []
-        weights: list[float] = []
-        integers = 0
-        exact_integer_limit = (2**53) // max(1, len(nodes) - 1)
-        for u, v, value in graph.edges(data=weight, default=1):
-            if isinstance(value, (int, np.integer)):
-                if int(value) > exact_integer_limit:
-                    return None
-                integers += 1
-            # numpy.float64 subclasses float; other numpy floats do not.
-            elif not isinstance(value, float):
-                return None
-            rows.append(index[u])
-            cols.append(index[v])
-            weights.append(float(value))
-        if 0 < integers < len(weights):
-            return None
-        row = np.asarray(rows, dtype=np.int64)
-        col = np.asarray(cols, dtype=np.int64)
-        data = np.asarray(weights, dtype=np.float64)
-        if not graph.is_directed():
-            row, col = np.concatenate([row, col]), np.concatenate([col, row])
-            data = np.concatenate([data, data])
-        if np.any(np.isnan(data)):
-            return None
-        finite = data < np.inf
-        has_infinite = not bool(finite.all())
-        row, col, data = row[finite], col[finite], data[finite]
-        matrix = adjacency(row, col, data, len(nodes))
-        return cls(graph, weight, nodes, matrix, has_infinite, integers > 0)
-
-    def searches(
-        self,
-        sources: Sequence[Hashable],
-        targets: Sequence[Hashable],
-        cutoff: float | None = None,
-    ) -> Iterator[tuple[SparseSearch, npt.NDArray[np.float64]]]:
-        """
-        Yield searches and target distances in source order.
-
-        Sources are processed in batches so that temporary distance and
-        predecessor arrays stay bounded.
-
-        Parameters
-        ----------
-        sources : sequence of hashable
-            Search origins; repeated origins are searched again.
-        targets : sequence of hashable
-            Destination nodes whose distances are returned for each origin.
-        cutoff : float, optional
-            Maximum explored distance; nodes at the cutoff are included.
-
-        Yields
-        ------
-        tuple[SparseSearch, numpy.ndarray]
-            Search for one origin and its distances to ``targets``.
-        """
-        source_index = np.asarray([self.index[s] for s in sources], dtype=np.int64)
-        target_index = np.asarray([self.index[t] for t in targets], dtype=np.int64)
-        limit = np.inf if cutoff is None else cutoff
-        for batch, distances, predecessors in distance_batches(
-            self.matrix, source_index, limit, paths=True
-        ):
-            assert predecessors is not None
-            for offset, position in enumerate(range(batch.start, batch.stop)):
-                search = SparseSearch(
-                    self, sources[position], distances[offset], predecessors[offset], cutoff
-                )
-                yield search, distances[offset][target_index]
-
-    def incoming(self) -> tuple[list[int], list[int], list[float]]:
-        """
-        Return incoming adjacency lists for predecessor checks.
-
-        The lists are built on first use and reused by every search.
-
-        Returns
-        -------
-        tuple[list[int], list[int], list[float]]
-            CSR pointer, source node positions and weights by target node.
-        """
-        if self._incoming is None:
-            reverse = self.matrix.transpose().tocsr()
-            self._incoming = (
-                reverse.indptr.tolist(),
-                reverse.indices.tolist(),
-                reverse.data.tolist(),
-            )
-        return self._incoming
-
-
-class SparseSearch:
-    """
-    Single-origin search from a sparse batch, with NetworkX path parity.
-
-    NetworkX keeps the first predecessor that reaches each node at its final
-    distance. With non-negative weights, that is the settled predecessor with the
-    smallest distance. When several predecessors share that distance, the choice
-    depends on traversal order, so those paths are recomputed by NetworkX with
-    the furthest affected target as the cutoff.
-
-    Parameters
-    ----------
-    network : SparseNetwork
-        Network that produced the search.
-    source : hashable
-        Search origin.
-    distances : numpy.ndarray
-        Distances from the origin to every network node.
-    predecessors : numpy.ndarray
-        SciPy predecessor positions for every network node.
-    cutoff : float, optional
-        Maximum distance explored by the search.
-    """
-
-    def __init__(
-        self,
-        network: SparseNetwork,
-        source: Hashable,
-        distances: npt.NDArray[np.float64],
-        predecessors: npt.NDArray[np.int32],
-        cutoff: float | None = None,
-    ) -> None:
-        """
-        Retain one row of a batched search.
-
-        The row arrays are views into the batch that produced them.
-
-        Parameters
-        ----------
-        network : SparseNetwork
-            Network that produced the search.
-        source : hashable
-            Search origin.
-        distances : numpy.ndarray
-            Distances from the origin to every network node.
-        predecessors : numpy.ndarray
-            SciPy predecessor positions for every network node.
-        cutoff : float, optional
-            Maximum distance explored by the search.
-        """
-        self.network = network
-        self.source = source
-        self.cutoff = cutoff
-        self._distances = distances
-        self._predecessors = predecessors
-        self._source_index = network.index[source]
-        self._unique: set[int] = set()
-        self._fallback: tuple[float, dict[Any, list[Any]]] | None = None
-
-    def distance(self, target: Hashable) -> float:
-        """
-        Return the distance to one target.
-
-        Targets outside the search, including those beyond its cutoff, are
-        reported as unreached.
-
-        Parameters
-        ----------
-        target : hashable
-            Destination node.
-
-        Returns
-        -------
-        float
-            Shortest-path length, or ``inf`` when unreached. Finite lengths on
-            integer-weighted networks are integers, as in NetworkX.
-        """
-        length = float(self._distances[self.network.index[target]])
-        if self.network.integral and length < math.inf:
-            return int(length)
-        return length
-
-    def paths(self, targets: Sequence[Hashable]) -> list[list[Any] | None]:
-        """
-        Return the path NetworkX would select to each target.
-
-        Targets with tied predecessors share one bounded NetworkX search.
-
-        Parameters
-        ----------
-        targets : sequence of hashable
-            Destination nodes.
-
-        Returns
-        -------
-        list
-            Node path, or None for an unreached target, for each target.
-        """
-        paths: list[list[Any] | None] = []
-        pending: list[int] = []
-        for position, target in enumerate(targets):
-            path = self._sparse_path(self.network.index[target])
-            if path is False:
-                pending.append(position)
-                paths.append(None)
-            else:
-                paths.append(path)
-        if pending:
-            bound = max(self.distance(targets[p]) for p in pending)
-            predecessors = self._networkx_predecessors(bound)
-            for position in pending:
-                paths[position] = _first_predecessor_path(
-                    self.source, targets[position], predecessors
-                )
-        return paths
-
-    def _sparse_path(self, target: int) -> list[Any] | Literal[False] | None:
-        """
-        Follow SciPy predecessors when they match the NetworkX choice.
-
-        Each node on the path must have exactly one incoming edge that reaches
-        it at its final distance from a node no further than the SciPy
-        predecessor.
-
-        Parameters
-        ----------
-        target : int
-            Destination node position.
-
-        Returns
-        -------
-        list, None or bool
-            Node path, None for an unreachable target, or False when NetworkX
-            must decide the path.
-        """
-        distances = self._distances
-        if distances[target] == np.inf:
-            # Infinite-weight edges are omitted here but traversed by NetworkX.
-            return False if self.network.has_infinite else None
-        pointer, sources, weights = self.network.incoming()
-        path = [target]
-        node = target
-        while node != self._source_index:
-            previous = int(self._predecessors[node])
-            if node not in self._unique:
-                bound = distances[previous]
-                reached = distances[node]
-                tied = 0
-                for j in range(pointer[node], pointer[node + 1]):
-                    other = sources[j]
-                    if (
-                        other != node
-                        and distances[other] <= bound
-                        and distances[other] + weights[j] == reached
-                    ):
-                        tied += 1
-                if tied != 1:
-                    return False
-                self._unique.add(node)
-            path.append(previous)
-            node = previous
-        nodes = self.network.nodes
-        return [nodes[i] for i in reversed(path)]
-
-    def _networkx_predecessors(self, bound: float) -> dict[Any, list[Any]]:
-        """
-        Return NetworkX predecessors for nodes within ``bound``.
-
-        A cutoff leaves the predecessor order of nodes within it unchanged.
-
-        Parameters
-        ----------
-        bound : float
-            Largest distance whose path is required.
-
-        Returns
-        -------
-        dict
-            NetworkX predecessor lists.
-        """
-        if self._fallback is None or self._fallback[0] < bound:
-            cutoff = self.cutoff if bound == np.inf else bound
-            predecessors, _ = nx.dijkstra_predecessor_and_distance(
-                self.network.graph, self.source, cutoff=cutoff, weight=self.network.weight
-            )
-            self._fallback = (bound, predecessors)
-        return self._fallback[1]
 
 
 class DistanceMetric:
@@ -832,7 +208,7 @@ class DistanceMetric:
                 msg = "network_gdf must include geometries with valid node positions"
                 raise ValueError(msg)
             self._network_geometry_column = self.network_gdf.active_geometry_name
-            weight_attr = _resolve_network_weight_attribute(
+            weight_attr = resolve_network_weight_attribute(
                 net_nx, pos, self.network_weight, self._network_geometry_column
             )
             net_coords = np.asarray(list(pos.values()), dtype=float)
@@ -1012,6 +388,109 @@ class DistanceMetric:
             coordinates.append(self._network_edge_coordinates[edge])
         return LineString(np.concatenate(coordinates))
 
+    def edge_data(
+        self,
+        coords: npt.NDArray[np.floating],
+        node_ids: list[Any],
+        edges: list[EdgePair],
+        network_cutoff: float | None = None,
+    ) -> tuple[list[float], list[LineString]]:
+        """
+        Compute weights and geometries for edges.
+
+        The method inspects the active distance metric to derive both scalar
+        weights and representative geometries for each candidate edge.
+
+        Parameters
+        ----------
+        coords : numpy.ndarray
+            Node coordinates.
+        node_ids : list
+            Node IDs aligned with ``coords``. The last position of a repeated
+            ID supplies its coordinates.
+        edges : list[EdgePair]
+            List of edges to compute data for.
+        network_cutoff : float, optional
+            Maximum distance explored by network searches.
+
+        Returns
+        -------
+        tuple[list[float], list[LineString]]
+            Tuple containing lists of weights and geometries.
+        """
+        index = {node: i for i, node in enumerate(node_ids)}
+        sources = [index[u] for u, _v in edges]
+        targets = [index[v] for _u, v in edges]
+        if self.name == "network":
+            return self._network_edge_data(coords, sources, targets, network_cutoff)
+
+        p1 = coords[sources]
+        p2 = coords[targets]
+        if self.name == "manhattan":
+            return (
+                [abs(x1 - x2) + abs(y1 - y2) for (x1, y1), (x2, y2) in zip(p1, p2, strict=True)],
+                [
+                    LineString([(x1, y1), (x2, y1), (x2, y2)])
+                    for (x1, y1), (x2, y2) in zip(p1, p2, strict=True)
+                ],
+            )
+        return (
+            np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1]).tolist(),
+            [LineString([pt1, pt2]) for pt1, pt2 in zip(p1, p2, strict=True)],
+        )
+
+    def _network_edge_data(
+        self,
+        coords: npt.NDArray[np.floating],
+        sources: list[int],
+        targets: list[int],
+        cutoff: float | None,
+    ) -> tuple[list[float], list[LineString]]:
+        """
+        Compute weights and geometries for network edges.
+
+        When network distances are enabled, each graph edge must follow the
+        auxiliary network, so we map sample points to their closest network
+        nodes and trace the shortest paths.
+
+        Parameters
+        ----------
+        coords : numpy.ndarray
+            Node coordinates.
+        sources : list[int]
+            Position in ``coords`` of the first node of each edge.
+        targets : list[int]
+            Position in ``coords`` of the second node of each edge.
+        cutoff : float or None
+            Maximum distance explored by each search.
+
+        Returns
+        -------
+        tuple[list[float], list[LineString]]
+            Tuple containing lists of weights and geometries.
+        """
+        snapped = self._snap_to_network(coords)
+        pairs = [(snapped[u], snapped[v]) for u, v in zip(sources, targets, strict=True)]
+
+        # Search only paths not selected earlier, once per snapped source node
+        # so that co-located sources share a Dijkstra.
+        missing: dict[Any, list[int]] = {}
+        for pair, target in zip(pairs, targets, strict=True):
+            if pair not in self._selected_paths:
+                missing.setdefault(pair[0], []).append(target)
+        for search, _row in self._network_searches(list(missing), [], cutoff):
+            self._active_search = search
+            self._remember_targets(coords[missing[search.source]])
+        self._active_search = None
+
+        weights = []
+        geoms = []
+        for pair, u, v in zip(pairs, sources, targets, strict=True):
+            distance, geometry = self._selected_paths[pair]
+            weights.append(distance)
+            geoms.append(geometry if geometry is not None else LineString([coords[u], coords[v]]))
+        return weights, geoms
+
     @staticmethod
     def _normalize_metric(metric: object) -> str:
         """
@@ -1048,18 +527,21 @@ class GraphBuilder:
         GeoDataFrame containing nodes.
     metric : DistanceMetric
         Distance metric used for weights and validation.
-    directed : bool, default False
-        Whether the resulting graph should be directed.
+    geometry : geopandas.GeoSeries, optional
+        Optional point geometries to override centroid-derived positions.
     """
 
     def __init__(
-        self, gdf: gpd.GeoDataFrame, metric: DistanceMetric, directed: bool = False
+        self,
+        gdf: gpd.GeoDataFrame,
+        metric: DistanceMetric,
+        geometry: gpd.GeoSeries | None = None,
     ) -> None:
         """
-        Initialize the GraphBuilder with the core graph context.
+        Initialize the graph with the nodes of a GeoDataFrame.
 
-        The object stores references to the source GeoDataFrame, preferred
-        metric, and graph directionality so repeated operations remain cheap.
+        Coordinates and attributes are extracted from the validated
+        GeoDataFrame, whose CRS must be compatible with the metric.
 
         Parameters
         ----------
@@ -1067,37 +549,19 @@ class GraphBuilder:
             GeoDataFrame containing nodes.
         metric : DistanceMetric
             Distance metric to use.
-        directed : bool, default False
-            Whether the graph is directed.
-        """
-        self.gdf = gdf
-        self.metric = metric
-        self.directed = directed
-        self.G = nx.DiGraph() if directed else nx.Graph()
-        self.coords: npt.NDArray[np.floating] | None = None
-        self.node_ids: list[Any] | None = None
-        self.network_cutoff: float | None = None
-
-    def prepare_nodes(self, geometry: gpd.GeoSeries | None = None) -> None:
-        """
-        Add nodes from GeoDataFrame to the graph.
-
-        This method extracts coordinates and attributes from the GeoDataFrame
-        and adds them to the NetworkX graph.
-
-        Parameters
-        ----------
         geometry : geopandas.GeoSeries, optional
             Optional point geometries to override centroid-derived positions.
         """
-        validated_nodes, _, _ = validate_gdf(nodes_gdf=self.gdf)
+        validated_nodes, _, _ = validate_gdf(nodes_gdf=gdf)
         self.gdf = cast("gpd.GeoDataFrame", validated_nodes)
+        self.metric = metric
         geom = geometry.loc[self.gdf.index] if geometry is not None else self.gdf.geometry
         centroids = geom.centroid
-        self.coords = np.column_stack([centroids.x, centroids.y])
+        self.coords: npt.NDArray[np.floating] = np.column_stack([centroids.x, centroids.y])
         self.node_ids = list(self.gdf.index)
 
         # Bulk-add nodes
+        self.G = nx.Graph()
         attrs_list = frame_records(self.gdf)
         self.G.add_nodes_from(
             (
@@ -1113,155 +577,29 @@ class GraphBuilder:
         # Validate metric against CRS
         self.metric.validate(self.gdf.crs)
 
-    def add_edges(self, edges: list[EdgePair] | set[EdgePair]) -> None:
+    def add_edges(self, edges: list[EdgePair], network_cutoff: float | None = None) -> None:
         """
         Add edges with weights and geometries.
 
-        Any missing node preparation work is completed automatically so that
-        callers can provide lightweight edge tuples without additional context.
+        Edges are given as lightweight tuples of node IDs, and repeated
+        oriented pairs keep their first position.
 
         Parameters
         ----------
-        edges : list[EdgePair] | set[EdgePair]
-            Collection of edges to add, where each edge is a tuple of (u, v).
+        edges : list[EdgePair]
+            Edges to add, where each edge is a tuple of (u, v).
+        network_cutoff : float, optional
+            Maximum distance explored by network searches.
         """
         if not edges:
             return
 
-        edge_list = list(edges)
-        self.G.add_edges_from(edge_list)
-
-        assert self.coords is not None
-        assert self.node_ids is not None
-
-        weights, geoms = self._compute_edge_data(edge_list)
-        # Preserve first insertion order and last value for repeated oriented
-        # pairs, as the previous attribute dictionaries did.
-        attributes = dict(zip(edge_list, zip(weights, geoms, strict=True), strict=True))
-        for (u, v), (weight, geometry) in attributes.items():
-            self.G[u][v].update(weight=weight, geometry=geometry)
-
-    def _compute_edge_data(self, edges: list[EdgePair]) -> tuple[list[float], list[LineString]]:
-        """
-        Compute weights and geometries for edges.
-
-        The method inspects the active distance metric to derive both scalar
-        weights and representative geometries for each candidate edge.
-
-        Parameters
-        ----------
-        edges : list[EdgePair]
-            List of edges to compute data for.
-
-        Returns
-        -------
-        tuple[list[float], list[LineString]]
-            Tuple containing lists of weights and geometries.
-        """
-        assert self.node_ids is not None
-        assert self.coords is not None
-
-        idx_map = {n: i for i, n in enumerate(self.node_ids)}
-        u_indices = [idx_map[u] for u, v in edges]
-        v_indices = [idx_map[v] for u, v in edges]
-        p1 = self.coords[u_indices]
-        p2 = self.coords[v_indices]
-
-        weights: list[float] = []
-        geoms: list[LineString] = []
-
-        if self.metric.name == "network":
-            return self._compute_network_edge_data(edges, idx_map)
-
-        if self.metric.name == "manhattan":
-            for i in range(len(edges)):
-                w = abs(p1[i][0] - p2[i][0]) + abs(p1[i][1] - p2[i][1])
-                weights.append(w)
-                geoms.append(
-                    LineString([(p1[i][0], p1[i][1]), (p2[i][0], p1[i][1]), (p2[i][0], p2[i][1])])
-                )
-        else:  # Euclidean
-            d = np.hypot(p1[:, 0] - p2[:, 0], p1[:, 1] - p2[:, 1])
-            weights = d.tolist()
-            geoms = [LineString([pt1, pt2]) for pt1, pt2 in zip(p1, p2, strict=False)]
-
-        return weights, geoms
-
-    def _compute_network_edge_data(
-        self, edges: list[EdgePair], idx_map: dict[Any, int]
-    ) -> tuple[list[float], list[LineString]]:
-        """
-        Compute weights and geometries for network edges.
-
-        When network distances are enabled, each graph edge must follow the
-        auxiliary network, so we map sample points to their closest network
-        nodes and trace the shortest paths.
-
-        Parameters
-        ----------
-        edges : list[EdgePair]
-            List of edges to compute data for.
-        idx_map : dict[Any, int]
-            Mapping from node ID to index in coords array.
-
-        Returns
-        -------
-        tuple[list[float], list[LineString]]
-            Tuple containing lists of weights and geometries.
-        """
-        assert self.metric.network_gdf is not None
-        assert self.coords is not None
-        assert self.node_ids is not None
-
-        snapped = self.metric._snap_to_network(self.coords)
-        nearest = {self.node_ids[i]: s for i, s in enumerate(snapped)}
-        selected = self.metric._selected_paths
-
-        # Group edges by snapped source node so co-located sources share a Dijkstra
-        edges_by_src_nn: dict[Any, list[int]] = {}
-        for i, (u, _v) in enumerate(edges):
-            edges_by_src_nn.setdefault(nearest[u], []).append(i)
-
-        weights = [0.0] * len(edges)
-        geoms = [LineString()] * len(edges)
-
-        # Search only from sources with at least one path not selected earlier.
-        paths: dict[EdgePair, tuple[float, LineString | None]] = {}
-        sources = [
-            src_nn
-            for src_nn, indices in edges_by_src_nn.items()
-            if any((src_nn, nearest[edges[i][1]]) not in selected for i in indices)
-        ]
-        searches = self.metric._network_searches(sources, [], self.network_cutoff)
-        for search, _row in searches:
-            src_nn = search.source
-            targets = list(
-                dict.fromkeys(
-                    nearest[edges[i][1]]
-                    for i in edges_by_src_nn[src_nn]
-                    if (src_nn, nearest[edges[i][1]]) not in selected
-                )
-            )
-            for dst_nn, path in zip(targets, search.paths(targets), strict=True):
-                paths[src_nn, dst_nn] = (
-                    search.distance(dst_nn),
-                    self.metric._path_geometry(path),
-                )
-
-        for src_nn, indices in edges_by_src_nn.items():
-            for i in indices:
-                u, v = edges[i]
-                dst_nn = nearest[v]
-                cached = selected.get((src_nn, dst_nn))
-                distance, geometry = cached if cached is not None else paths[src_nn, dst_nn]
-                weights[i] = distance
-                geoms[i] = (
-                    geometry
-                    if geometry is not None
-                    else LineString([self.coords[idx_map[u]], self.coords[idx_map[v]]])
-                )
-
-        return weights, geoms
+        edges = list(dict.fromkeys(edges))
+        weights, geoms = self.metric.edge_data(self.coords, self.node_ids, edges, network_cutoff)
+        self.G.add_edges_from(
+            (u, v, {"weight": weight, "geometry": geometry})
+            for (u, v), weight, geometry in zip(edges, weights, geoms, strict=True)
+        )
 
     def to_output(
         self, as_nx: bool, *, duplicate_edges: bool = False
@@ -1388,9 +726,6 @@ def knn_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) <= 1 or k <= 0:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -1512,9 +847,6 @@ def delaunay_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 3:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -1600,29 +932,10 @@ def gabriel_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
-    n_points = len(builder.coords)
-    if n_points < 2:
-        return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
-
-    # Candidate edges
-    delaunay_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
-
-    # Gabriel filtering
-    kept_edges = []
-    coords = builder.coords
-    tree = cKDTree(coords)
-
-    for i, j in delaunay_edges:
-        candidates = _nearby_edge_points(tree, coords, i, j)
-        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
-        if not np.any(dots < 0.0):
-            kept_edges.append((builder.node_ids[i], builder.node_ids[j]))
-
-    builder.add_edges(kept_edges)
+    builder.add_edges(
+        [(builder.node_ids[i], builder.node_ids[j]) for i, j, _ in _gabriel_pairs(builder.coords)]
+    )
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
 
@@ -1646,6 +959,37 @@ def _delaunay_pairs(coords: npt.NDArray[np.floating]) -> list[tuple[int, int]]:
     corners = Delaunay(coords).simplices[:, [[0, 1], [0, 2], [1, 2]]]
     pairs = np.unique(np.sort(corners.reshape(-1, 2), axis=1), axis=0)
     return [(int(i), int(j)) for i, j in pairs]
+
+
+def _gabriel_pairs(
+    coords: npt.NDArray[np.floating],
+) -> Iterator[tuple[int, int, npt.NDArray[np.floating]]]:
+    """
+    Yield the Gabriel edges with the points near each of them.
+
+    Candidate edges come from the Delaunay triangulation, in its order, and
+    are kept when no point lies inside the disk spanned by their endpoints.
+
+    Parameters
+    ----------
+    coords : numpy.ndarray
+        Input point coordinates. Fewer than two points yield no edges.
+
+    Yields
+    ------
+    tuple[int, int, numpy.ndarray]
+        Endpoint positions and the coordinates returned by
+        :func:`_nearby_edge_points`.
+    """
+    if len(coords) < 2:
+        return
+    delaunay_edges = [(0, 1)] if len(coords) == 2 else _delaunay_pairs(coords)
+    tree = cKDTree(coords)
+    for i, j in delaunay_edges:
+        candidates = _nearby_edge_points(tree, coords, i, j)
+        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
+        if not np.any(dots < 0.0):
+            yield i, j, candidates
 
 
 def _nearby_edge_points(
@@ -1756,25 +1100,11 @@ def relative_neighborhood_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
-
-    n_points = len(builder.coords)
-    if n_points < 2:
-        return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
-
-    cand_edges = [(0, 1)] if n_points == 2 else _delaunay_pairs(builder.coords)
 
     kept_edges = []
     coords = builder.coords
-    tree = cKDTree(coords)
-
-    for i, j in cand_edges:
-        candidates = _nearby_edge_points(tree, coords, i, j)
-        dots = np.einsum("ij,ij->i", coords[i] - candidates, coords[j] - candidates)
-        if np.any(dots < 0.0):
-            continue
+    # Every relative neighbour is also a Gabriel neighbour.
+    for i, j, candidates in _gabriel_pairs(coords):
         dij2 = np.dot(coords[i] - coords[j], coords[i] - coords[j])
         threshold = dij2 - np.finfo(float).eps * max(dij2, 1.0) * 64.0
         di2 = np.sum((candidates - coords[i]) ** 2, axis=1) < threshold
@@ -1877,9 +1207,6 @@ def euclidean_minimum_spanning_tree(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     n_points = len(builder.coords)
     if n_points < 2:
@@ -1914,8 +1241,6 @@ def _add_minimum_spanning_edges(builder: GraphBuilder, edges: list[EdgePair]) ->
     edges : list[tuple]
         Unique candidate edges; their order decides between equal weights.
     """
-    assert builder.node_ids is not None
-    assert builder.coords is not None
     if not builder.gdf.index.is_unique or not np.isfinite(builder.coords).all():
         # Duplicate IDs collapse candidate orientations in NetworkX. Preserve
         # that behaviour and its non-finite weight validation on unusual inputs.
@@ -2095,9 +1420,6 @@ def fixed_radius_graph(
 
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 2:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -2125,8 +1447,7 @@ def fixed_radius_graph(
             if i < j
         ]
 
-    builder.network_cutoff = radius
-    builder.add_edges(edges)
+    builder.add_edges(edges, network_cutoff=radius)
     builder.G.graph["radius"] = radius
     return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
 
@@ -2244,9 +1565,6 @@ def waxman_graph(
     rng = np.random.default_rng(seed)
     metric = DistanceMetric(distance_metric, network_gdf, network_weight)
     builder = GraphBuilder(gdf, metric)
-    builder.prepare_nodes()
-    assert builder.coords is not None
-    assert builder.node_ids is not None
 
     if len(builder.coords) < 2:
         return builder.to_output(as_nx, duplicate_edges=duplicate_edges)
@@ -2983,8 +2301,7 @@ def contiguity_graph(
         nodes_gdf = nodes_gdf.set_geometry("geometry")
 
     # Build graph using GraphBuilder
-    builder = GraphBuilder(nodes_gdf, metric)
-    builder.prepare_nodes(None if set_point_nodes else node_geom)
+    builder = GraphBuilder(nodes_gdf, metric, None if set_point_nodes else node_geom)
 
     # Convert edges from indices to node IDs
     # _generate_contiguity_edges returns indices (from gdf.index)
@@ -3152,13 +2469,9 @@ def _directed_graph_gdf(
     dst_map = dict(zip(context.dst_ids, context.unique_dst_ids, strict=False))
     namespaced_edges = [(src_map[u], dst_map[v]) for u, v in context.edges]
 
-    # Construct a dummy builder to use its _compute_edge_data
-    dummy_builder = GraphBuilder(context.src_gdf, context.metric)
-    dummy_builder.coords = combined_coords
-    dummy_builder.node_ids = combined_ids
-    dummy_builder.network_cutoff = context.network_cutoff
-
-    weights, geoms = dummy_builder._compute_edge_data(namespaced_edges)
+    weights, geoms = context.metric.edge_data(
+        combined_coords, combined_ids, namespaced_edges, context.network_cutoff
+    )
 
     edges_gdf = gpd.GeoDataFrame(
         {"weight": weights},
@@ -3202,16 +2515,14 @@ def _directed_graph_nx(context: DirectedGraphContext) -> nx.Graph:
     networkx.Graph
         Directed NetworkX graph with node metadata and geometry-aware edges.
     """
-    src_builder = GraphBuilder(context.src_gdf, context.metric, directed=True)
-    src_builder.prepare_nodes()
-    dst_builder = GraphBuilder(context.dst_gdf, context.metric, directed=True)
-    dst_builder.prepare_nodes()
+    src_G = GraphBuilder(context.src_gdf, context.metric).G
+    dst_G = GraphBuilder(context.dst_gdf, context.metric).G
 
     src_relabel = dict(zip(context.src_ids, context.unique_src_ids, strict=False))
     dst_relabel = dict(zip(context.dst_ids, context.unique_dst_ids, strict=False))
 
-    src_G = nx.relabel_nodes(src_builder.G, src_relabel, copy=False)
-    dst_G = nx.relabel_nodes(dst_builder.G, dst_relabel, copy=False)
+    nx.relabel_nodes(src_G, src_relabel, copy=False)
+    nx.relabel_nodes(dst_G, dst_relabel, copy=False)
 
     nx.set_node_attributes(
         src_G, dict(zip(context.unique_src_ids, context.src_ids, strict=False)), "_original_index"
@@ -3222,21 +2533,21 @@ def _directed_graph_nx(context: DirectedGraphContext) -> nx.Graph:
     )
     nx.set_node_attributes(dst_G, "dst", "node_type")
 
-    G = nx.compose(src_G, dst_G)
+    G = nx.DiGraph(nx.compose(src_G, dst_G))
 
     relabeled_edges = [(src_relabel[u], dst_relabel[v]) for u, v in context.edges]
 
-    # Compute edge data
-    combined_coords = np.vstack([context.src_coords, context.dst_coords])
-    combined_ids = context.unique_src_ids + context.unique_dst_ids
-
-    dummy_builder = GraphBuilder(context.src_gdf, context.metric)
-    dummy_builder.coords = combined_coords
-    dummy_builder.node_ids = combined_ids
-    dummy_builder.network_cutoff = context.network_cutoff
-    dummy_builder.G = G
-
-    dummy_builder.add_edges(relabeled_edges)
+    if relabeled_edges:
+        weights, geoms = context.metric.edge_data(
+            np.vstack([context.src_coords, context.dst_coords]),
+            context.unique_src_ids + context.unique_dst_ids,
+            relabeled_edges,
+            context.network_cutoff,
+        )
+        G.add_edges_from(
+            (u, v, {"weight": weight, "geometry": geometry})
+            for (u, v), weight, geometry in zip(relabeled_edges, weights, geoms, strict=True)
+        )
 
     orig_edge_index = {
         (u, v): (G.nodes[u]["_original_index"], G.nodes[v]["_original_index"]) for u, v in G.edges()
@@ -3393,8 +2704,8 @@ def _edges_gdf_from_pairs(
     """
     Build an edges GeoDataFrame from ``(polygon_id, point_id)`` pairs.
 
-    The function reuses :class:`GraphBuilder` to guarantee consistent weight
-    and geometry calculations regardless of the metric configuration.
+    The function reuses :meth:`DistanceMetric.edge_data` to guarantee consistent
+    weight and geometry calculations regardless of the metric configuration.
 
     Parameters
     ----------
@@ -3431,18 +2742,15 @@ def _edges_gdf_from_pairs(
     pt_nodes.index = pt_index
     temp_nodes = pd.concat([poly_nodes, pt_nodes])
 
-    builder = GraphBuilder(temp_nodes, metric, directed=True)
     validate_gdf(nodes_gdf=temp_nodes)
-    metric.validate(temp_nodes.crs)
     centroids = temp_nodes.geometry.centroid
-    builder.coords = np.column_stack([centroids.x, centroids.y])
-    builder.node_ids = list(temp_nodes.index)
+    coords = np.column_stack([centroids.x, centroids.y])
     grouped: dict[Any, dict[Any, None]] = {}
     for u, v in pairs:
         grouped.setdefault(u, {})[v] = None
     ordered = [(u, v) for u in dict.fromkeys(polygons_gdf.index) for v in grouped.get(u, {})]
     namespaced = [(("poly", u), ("pt", v)) for u, v in ordered]
-    weights, geometries = builder._compute_edge_data(namespaced)
+    weights, geometries = metric.edge_data(coords, list(temp_nodes.index), namespaced)
     return gpd.GeoDataFrame(
         {"weight": weights},
         geometry=geometries,
