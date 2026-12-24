@@ -57,8 +57,14 @@ jobs:
       - name: Sync dependencies
         run: uv sync --locked --extra cpu --dev
 
+      # One worker per CPU. "logical" is needed because "auto" counts physical
+      # cores, which are half of the runner's CPUs. Idle workers take over
+      # waiting tests, since a few tests are much longer than the others.
       - name: Run tests with coverage
-        run: uv run pytest --cov=city2graph --cov-report=xml
+        run: uv run pytest -n logical --dist worksteal --cov=city2graph --cov-report=xml
+        env:
+          # Keep the numerical libraries of each worker to one CPU.
+          OMP_NUM_THREADS: 1
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7

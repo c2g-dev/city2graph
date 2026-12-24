@@ -175,7 +175,13 @@ Coverage is enabled automatically by the pytest configuration:
 uv run pytest -q
 ```
 
-The command prints a `term-missing` report. Check its missing-line output before
+To use all CPUs, as CI does, run the same tests in parallel:
+
+```bash
+OMP_NUM_THREADS=1 uv run pytest -q -n logical --dist worksteal
+```
+
+Both commands print a `term-missing` report. Check its missing-line output before
 opening a pull request and keep new code covered; no additional coverage flags
 are needed. `@overload` and `if TYPE_CHECKING:` blocks are excluded from
 coverage, so do not add tests solely to execute those blocks.

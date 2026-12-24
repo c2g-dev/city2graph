@@ -149,6 +149,7 @@ docs = [
 dev = [
     "pytest",
     "pytest-cov",
+    "pytest-xdist",
     "mypy",
     "pre-commit",
     "ipython >=8.14.0",
